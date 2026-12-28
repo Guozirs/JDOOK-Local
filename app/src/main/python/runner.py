@@ -235,11 +235,126 @@ def _wg_ok(value: str) -> bool:
     return value.startswith("jdd01") and 100 <= len(value) <= 600
 
 
-def _fetch_identity(user_agent: str) -> Tuple[str, str]:
+def _device_wg_path() -> str:
+    return os.path.join(_FILES_DIR, "device_wg.txt") if _FILES_DIR else ""
+
+
+def _remember_wg(wg: str) -> None:
+    """wg-sdk-token 是京东 App 指纹 SDK 按设备生成的（BiometricManager 不区分账号），本机留存一份供新账号复用。"""
+    wg = str(wg or "").strip()
+    if not _wg_ok(wg):
+        return
+    path = _device_wg_path()
+    if not path:
+        return
+    try:
+        old = ""
+        if os.path.exists(path):
+            with open(path, "r", encoding="utf-8") as fh:
+                old = fh.read().strip()
+        if old == wg:
+            return
+        tmp = "%s.%d.tmp" % (path, os.getpid())
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(wg)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _device_wg() -> str:
+    path = _device_wg_path()
+    if path:
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                wg = fh.read().strip()
+            if _wg_ok(wg):
+                return wg
+        except OSError:
+            pass
+    # 兼容旧数据：从本机已有的账号缓存里找 SDK 之前生成过、同步过的 wg-sdk-token
+    ac_dir = os.path.join(_SCRIPT_DIR, "cache", "accounts") if _SCRIPT_DIR else ""
+    if not ac_dir:
+        return ""
+    try:
+        for name in os.listdir(ac_dir):
+            if not name.endswith(".json"):
+                continue
+            try:
+                with open(os.path.join(ac_dir, name), "r", encoding="utf-8") as fh:
+                    data = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            wg = str(data.get("wg_token") or "").strip()
+            if _wg_ok(wg):
+                return wg
+    except OSError:
+        pass
+    return ""
+
+
+def _device_eid_path() -> str:
+    return os.path.join(_FILES_DIR, "device_eid.txt") if _FILES_DIR else ""
+
+
+def _remember_eid(eid: str) -> None:
+    """x-api-eid-token 同样是本机 WebView 指纹 SDK 按设备/UA 生成的，同一台设备所有账号一致，本机留存复用。"""
+    eid = str(eid or "").strip()
+    if not _eid_ok(eid):
+        return
+    path = _device_eid_path()
+    if not path:
+        return
+    try:
+        old = ""
+        if os.path.exists(path):
+            with open(path, "r", encoding="utf-8") as fh:
+                old = fh.read().strip()
+        if old == eid:
+            return
+        tmp = "%s.%d.tmp" % (path, os.getpid())
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(eid)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _device_eid() -> str:
+    path = _device_eid_path()
+    if path:
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                eid = fh.read().strip()
+            if _eid_ok(eid):
+                return eid
+        except OSError:
+            pass
+    ac_dir = os.path.join(_SCRIPT_DIR, "cache", "accounts") if _SCRIPT_DIR else ""
+    if not ac_dir:
+        return ""
+    try:
+        for name in os.listdir(ac_dir):
+            if not name.endswith(".json"):
+                continue
+            try:
+                with open(os.path.join(ac_dir, name), "r", encoding="utf-8") as fh:
+                    data = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            eid = str(data.get("eid_token") or "").strip()
+            if _eid_ok(eid):
+                return eid
+    except OSError:
+        pass
+    return ""
+
+
+def _fetch_identity(user_agent: str, need_wg: bool = True) -> Tuple[str, str]:
     from com.jdook.local import WebEngine
     WebEngine.setUserAgent(user_agent)
     from edge_bridge import _ask
-    data = _ask({"op": "eid"})
+    data = _ask({"op": "eid", "needWg": bool(need_wg)})
     return str(data.get("eid") or ""), str(data.get("wg") or "")
 
 
@@ -249,26 +364,40 @@ def _fetch_eid(user_agent: str) -> str:
 
 def _ensure_eid(prof, force: bool = False) -> Tuple[bool, str]:
     eid_ok = _eid_ok(prof.eid_token)
-    if not force and eid_ok and _wg_ok(prof.wg_token):
+    wg_ok = _wg_ok(prof.wg_token)
+    if not force and eid_ok and wg_ok:
         return True, ""
     last = ""
-    attempts = 2 if not eid_ok else 1
-    for _ in range(attempts):
+    # 已有可用 wg-sdk-token（本机设备缓存）时只取 eid，让引擎拿到 jsToken 立刻返回，不再空等 sdkToken
+    need_wg = not wg_ok
+    attempts = 2 if (force and not eid_ok) else 1
+    for idx in range(attempts):
         try:
-            token, wg = _fetch_identity(prof.user_agent)
+            token, wg = _fetch_identity(prof.user_agent, need_wg=need_wg)
+            if _eid_ok(token):
+                prof.eid_token = token.strip()
+                eid_ok = True
             if _wg_ok(wg):
                 prof.wg_token = wg.strip()
-            if _eid_ok(token):
-                prof.eid_token = token
+                _remember_wg(prof.wg_token)
+                wg_ok = True
+                need_wg = False
+            if eid_ok:
+                _remember_eid(prof.eid_token)
+            if eid_ok and wg_ok:
                 return True, ""
             if eid_ok:
-                return True, ""
-            last = "返回的令牌格式不对(%s)" % (token[:24] or "空")
+                last = "已拿到 eid，但未拿到 wg-sdk-token"
+            elif token:
+                last = "返回的设备令牌格式不对(%s)" % (token[:24] or "空")
+            else:
+                last = "设备令牌为空"
         except Exception as exc:
             last = str(exc)
             if "WebEngine 未初始化" in last:
                 break
-        time.sleep(1.0)
+        if idx + 1 < attempts:
+            time.sleep(1.0)
     if eid_ok:
         return True, ""
     return False, last or "没有拿到设备令牌"
@@ -310,7 +439,23 @@ def add_account(cookie_text: str, extras_json: str = "") -> str:
         wg_before = str(prof.wg_token or "")
         if wg_new and wg_before != wg_new:
             prof.wg_token = wg_new
+        # 先复用本机已有的设备级令牌（eid / wg 都由本机指纹 SDK 按设备/UA 生成，同设备各账号一致）：
+        # 本机已有缓存的账号导入时完全不进 WebView，直接秒完成；只有本机从未生成过时才走一次引擎。
+        wg_reused = False
+        if not _wg_ok(prof.wg_token):
+            shared_wg = _device_wg()
+            if shared_wg:
+                prof.wg_token = shared_wg
+                wg_reused = True
+        if not _eid_ok(prof.eid_token):
+            shared_eid = _device_eid()
+            if shared_eid:
+                prof.eid_token = shared_eid
         ok_eid, note = _ensure_eid(prof)
+        if _eid_ok(prof.eid_token):
+            _remember_eid(prof.eid_token)
+        if _wg_ok(prof.wg_token):
+            _remember_wg(prof.wg_token)
         wg_set = bool(str(prof.wg_token or "").strip()) and str(prof.wg_token or "") != wg_before
         ac.save_profile(prof)
         _upsert_account(pin, pt_key)
@@ -319,8 +464,12 @@ def add_account(cookie_text: str, extras_json: str = "") -> str:
             all_ok = False
         action = "已添加为新账号" if is_new else "已更新现有账号"
         message = action if ok_eid else ("已保存为新账号" if is_new else "已保存") + "，但设备令牌获取失败：" + note
-        if wg_set:
+        if wg_reused:
+            message += "（已复用本机 wg-sdk-token）"
+        elif wg_set:
             message += "（已同步 wg-sdk-token）"
+        elif ok_eid and not _wg_ok(prof.wg_token):
+            message += "（未拿到 wg-sdk-token，部分玩法会跳过，可点刷新资料重试）"
         results.append({
             "pin": pin,
             "ok": ok_eid,
@@ -343,7 +492,21 @@ def refresh_profiles() -> str:
             ok_all = False
             continue
         _ensure_profile_fields(prof)
+        if not _wg_ok(prof.wg_token):
+            shared_wg = _device_wg()
+            if shared_wg:
+                prof.wg_token = shared_wg
+        if not _eid_ok(prof.eid_token):
+            shared_eid = _device_eid()
+            if shared_eid:
+                prof.eid_token = shared_eid
         ok_eid, note = _ensure_eid(prof, force=True)
+        if not _wg_ok(prof.wg_token):
+            shared_wg = _device_wg()
+            if shared_wg:
+                prof.wg_token = shared_wg
+        if _wg_ok(prof.wg_token):
+            _remember_wg(prof.wg_token)
         ac.save_profile(prof)
         if not ok_eid:
             ok_all = False
@@ -488,6 +651,15 @@ def _refresh_accounts_before_run(cb) -> None:
             cb.onLine("[账号] %s 缺少设备缓存，已跳过，请重新导入 Cookie" % pin)
             continue
         _ensure_profile_fields(prof)
+        if not _wg_ok(prof.wg_token):
+            shared_wg = _device_wg()
+            if shared_wg:
+                prof.wg_token = shared_wg
+        if not _eid_ok(prof.eid_token):
+            shared_eid = _device_eid()
+            if shared_eid:
+                prof.eid_token = shared_eid
+                ac.save_profile(prof)
         if not _eid_ok(prof.eid_token):
             cb.onLine("[账号] %s 设备令牌缺失，正在重新获取…" % pin)
             ok, note = _ensure_eid(prof, force=True)

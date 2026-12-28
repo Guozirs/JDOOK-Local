@@ -149,8 +149,18 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_LOGIN && resultCode == RESULT_OK && data != null) {
             String cookie = data.getStringExtra("cookie");
+            String wg = data.getStringExtra("wg_token");
             if (cookie != null && !cookie.trim().isEmpty()) {
-                handleCookie(cookie, "网页登录");
+                String extras = "";
+                if (wg != null && !wg.trim().isEmpty()) {
+                    try {
+                        JSONObject ex = new JSONObject();
+                        ex.put("wg_token", wg.trim());
+                        extras = ex.toString();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                handleCookie(cookie, "网页登录", extras);
             }
         }
     }
@@ -476,7 +486,7 @@ public class MainActivity extends Activity {
         accountsHint.setPadding(0, dp(6), 0, 0);
         accountsHint.setText("登录只用于读取你的 pt_key / pt_pin，Cookie 只保存在本机。\n"
                 + "设备信息与 x-api-eid-token 由内置 WebView 在本机生成，不上传任何服务器。\n"
-                + "wg-sdk-token 由 LSPosed 模块从京东 App 的指纹 SDK 获取并同步；没拿到时，需要它的玩法（weGame、天天刮京豆、金融、捕鱼等）运行时会自动跳过，打开一次京东 App 即可同步。");
+                + "wg-sdk-token 由京东 App 的指纹 SDK 按设备生成（不区分账号）：LSPosed 模块从京东 App 同步一次后，本机会记住这份设备令牌，新增账号或刷新资料时会自动复用；完全没同步过时，需要它的玩法（weGame、天天刮京豆、金融、捕鱼等）运行时会自动跳过，打开一次京东 App 即可同步。");
         accountsPanel.addView(accountsHint);
         panels[2] = accountsPanel;
         content.addView(accountsPanel, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -1084,12 +1094,17 @@ public class MainActivity extends Activity {
     }
 
     private void handleCookie(String cookie, String source) {
+        handleCookie(cookie, source, "");
+    }
+
+    private void handleCookie(String cookie, String source, String extrasJson) {
         setStatus("正在生成设备资料…");
         appendLog("[" + source + "] 开始导入账号…");
+        final String extras = extrasJson == null ? "" : extrasJson;
         new Thread(() -> {
             String res;
             try {
-                res = Python.getInstance().getModule("runner").callAttr("add_account", cookie).toString();
+                res = Python.getInstance().getModule("runner").callAttr("add_account", cookie, extras).toString();
             } catch (Throwable t) {
                 res = "{\"ok\":false,\"message\":\"添加失败: " + String.valueOf(t.getMessage()).replace("\"", "'") + "\"}";
             }

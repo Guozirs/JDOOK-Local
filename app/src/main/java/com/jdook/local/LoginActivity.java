@@ -2,7 +2,6 @@ package com.jdook.local;
 
 import android.app.Activity;
 import android.content.Intent;
-import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -23,8 +22,6 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
-
-import org.json.JSONObject;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -76,7 +73,7 @@ public class LoginActivity extends Activity {
 
         status = new TextView(this);
         status.setText("每次打开都会清空网页登录状态，可直接登录并添加新账号（或更新已有账号）。"
-                + "登录成功后自动读取 pt_key / pt_pin，只保存在本机。");
+                + "登录完成后点下方「我已登录，读取 Cookie」，只读取 pt_key / pt_pin（如网页里带有 wg-sdk-token 会一并保存），只保存在本机。");
         status.setTextSize(12);
         status.setTextColor(0xFF666666);
         status.setPadding(dp(12), 0, dp(12), dp(6));
@@ -98,21 +95,6 @@ public class LoginActivity extends Activity {
         cm.setAcceptThirdPartyCookies(webView, true);
         webView.setWebViewClient(new WebViewClient() {
             @Override
-            public void onPageStarted(WebView view, String url, Bitmap favicon) {
-                if (url != null && (url.contains("home.m.jd.com") || url.contains("myJd"))) {
-                    ui.postDelayed(() -> tryExtract(false, true), 1200);
-                }
-            }
-
-            @Override
-            public void onPageFinished(WebView view, String url) {
-                if (url != null && (url.contains("home.m.jd.com") || url.contains("myJd")
-                        || url.contains("m.jd.com/index") || url.contains("jd.com/myJd"))) {
-                    ui.postDelayed(() -> tryExtract(false, true), 800);
-                }
-            }
-
-            @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return false;
             }
@@ -131,7 +113,7 @@ public class LoginActivity extends Activity {
         bg.setColor(0xFFD81E06);
         bg.setCornerRadius(dp(8));
         extract.setBackground(bg);
-        extract.setOnClickListener(v -> tryExtract(true, false));
+        extract.setOnClickListener(v -> tryExtract());
         bottom.addView(extract, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(bottom);
 
@@ -158,59 +140,70 @@ public class LoginActivity extends Activity {
         super.onResume();
     }
 
-    private void tryExtract(boolean manual, boolean auto) {
-        if (finished) return;
-        try {
-            Map<String, String> cookies = new LinkedHashMap<>();
-            String[] urls = {
-                    "https://home.m.jd.com/", "https://www.jd.com/", "https://m.jd.com/",
-                    "https://plogin.m.jd.com/", "https://passport.jd.com/"
-            };
-            CookieManager cm = CookieManager.getInstance();
-            for (String url : urls) {
-                String raw = cm.getCookie(url);
-                if (raw == null || raw.isEmpty()) continue;
-                for (String part : raw.split(";")) {
-                    String item = part.trim();
-                    int eq = item.indexOf('=');
-                    if (eq <= 0) continue;
-                    String name = item.substring(0, eq).trim();
-                    String value = item.substring(eq + 1).trim();
-                    if (name.isEmpty() || value.isEmpty()) continue;
-                    if (!cookies.containsKey(name)) cookies.put(name, value);
-                }
+    private Map<String, String> collectCookies() {
+        Map<String, String> cookies = new LinkedHashMap<>();
+        String[] urls = {
+                "https://home.m.jd.com/", "https://www.jd.com/", "https://m.jd.com/",
+                "https://plogin.m.jd.com/", "https://passport.jd.com/"
+        };
+        CookieManager cm = CookieManager.getInstance();
+        for (String url : urls) {
+            String raw = cm.getCookie(url);
+            if (raw == null || raw.isEmpty()) continue;
+            for (Map.Entry<String, String> e : parseCookies(raw).entrySet()) {
+                if (!cookies.containsKey(e.getKey())) cookies.put(e.getKey(), e.getValue());
             }
+        }
+        return cookies;
+    }
+
+    private String pickWg(Map<String, String> cookies) {
+        if (cookies == null) return "";
+        for (String name : new String[]{"wg-sdk-token", "wgSdkToken", "xReqSdkToken"}) {
+            String value = cookies.get(name);
+            if (value == null) continue;
+            value = value.trim();
+            if (value.startsWith("jdd01") && value.length() >= 100 && value.length() <= 600) return value;
+        }
+        return "";
+    }
+
+    private void tryExtract() {
+        if (finished) return;
+        status.setText("正在检查登录状态…");
+        try {
+            Map<String, String> cookies = collectCookies();
             String ptKey = cookies.get("pt_key");
             String ptPin = cookies.get("pt_pin");
-            if (TextUtils.isEmpty(ptKey) || TextUtils.isEmpty(ptPin)) {
-                // also ask the page itself, some flows expose readable cookies only in document.cookie
-                final String manualFlag = manual ? "1" : "0";
-                webView.evaluateJavascript("(function(){try{return document.cookie||'';}catch(e){return '';}})()", value -> {
-                    if (finished) return;
-                    String extra = value == null ? "" : value;
-                    String key = ptKey;
-                    String pin = ptPin;
-                    if (extra.startsWith("\"") && extra.endsWith("\"") && extra.length() >= 2) {
-                        extra = extra.substring(1, extra.length() - 1).replace("\\\"", "\"");
-                    }
-                    if (TextUtils.isEmpty(key) || TextUtils.isEmpty(pin)) {
-                        Map<String, String> more = parseCookies(extra);
-                        if (TextUtils.isEmpty(key)) key = more.get("pt_key");
-                        if (TextUtils.isEmpty(pin)) pin = more.get("pt_pin");
-                    }
-                    if (!TextUtils.isEmpty(key) && !TextUtils.isEmpty(pin)) {
-                        deliver(key, pin);
-                    } else if (manual || "1".equals(manualFlag)) {
-                        toast("还没检测到登录成功，请先完成登录再试");
-                    }
-                });
-                if (manual) status.setText("正在检查登录状态…");
+            String wg = pickWg(cookies);
+            if (!TextUtils.isEmpty(ptKey) && !TextUtils.isEmpty(ptPin)) {
+                deliver(ptKey, ptPin, wg);
                 return;
             }
-            deliver(ptKey, ptPin);
+            // 有些流程只在 document.cookie 里拿得到，再向页面本身取一次
+            webView.evaluateJavascript("(function(){try{return document.cookie||'';}catch(e){return '';}})()", value -> {
+                if (finished) return;
+                String extra = value == null ? "" : value;
+                if (extra.startsWith("\"") && extra.endsWith("\"") && extra.length() >= 2) {
+                    extra = extra.substring(1, extra.length() - 1).replace("\\\"", "\"");
+                }
+                Map<String, String> more = parseCookies(extra);
+                String key = cookies.get("pt_key");
+                String pin = cookies.get("pt_pin");
+                if (TextUtils.isEmpty(key)) key = more.get("pt_key");
+                if (TextUtils.isEmpty(pin)) pin = more.get("pt_pin");
+                String wg2 = pickWg(cookies);
+                if (TextUtils.isEmpty(wg2)) wg2 = pickWg(more);
+                if (!TextUtils.isEmpty(key) && !TextUtils.isEmpty(pin)) {
+                    deliver(key, pin, wg2);
+                } else {
+                    status.setText("还没检测到登录成功，请先完成登录，再点「我已登录，读取 Cookie」。");
+                    toast("还没检测到登录成功，请先完成登录再试");
+                }
+            });
         } catch (Throwable t) {
             Log.e(TAG, "extract failed", t);
-            if (manual) toast("读取 Cookie 失败: " + t);
+            toast("读取 Cookie 失败: " + t);
         }
     }
 
@@ -226,16 +219,15 @@ public class LoginActivity extends Activity {
         return map;
     }
 
-    private void deliver(String ptKey, String ptPin) {
+    private void deliver(String ptKey, String ptPin, String wg) {
         if (finished) return;
         finished = true;
         try {
-            JSONObject out = new JSONObject();
-            out.put("cookie", "pt_key=" + ptKey + "; pt_pin=" + ptPin + ";");
             Intent data = new Intent();
             data.putExtra("cookie", "pt_key=" + ptKey + "; pt_pin=" + ptPin + ";");
+            if (!TextUtils.isEmpty(wg)) data.putExtra("wg_token", wg);
             setResult(RESULT_OK, data);
-            toast("已读取登录态");
+            toast(TextUtils.isEmpty(wg) ? "已读取登录态" : "已读取登录态（含 wg-sdk-token）");
             finish();
         } catch (Throwable t) {
             toast("读取 Cookie 失败: " + t);
