@@ -41,7 +41,7 @@ def main():
         "files": files,
     }
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    with open(OUT, "w", encoding="utf-8") as fh:
+    with open(OUT, "w", encoding="utf-8", newline="\n") as fh:
         json.dump(manifest, fh, ensure_ascii=False, indent=1, sort_keys=True)
         fh.write("\n")
     print("wrote %s: %d files, version %s" % (OUT, len(files), version))
