@@ -1063,14 +1063,26 @@ def _adopt_unknown_file(directory: str, pin: str, path: str) -> None:
         return
 
 
+_PROFILE_SAVE_LOCK = threading.Lock()
+
+
 def save_profile(profile: DeviceProfile) -> str:
-    os.makedirs(ACCOUNT_CACHE_DIR, exist_ok=True)
-    path = _cache_path(profile.pt_pin)
-    temporary = path + ".tmp"
-    with open(temporary, "w", encoding="utf-8") as handle:
-        json.dump(profile.to_dict(), handle, ensure_ascii=False, indent=2)
-    os.replace(temporary, path)
-    return path
+    with _PROFILE_SAVE_LOCK:
+        os.makedirs(ACCOUNT_CACHE_DIR, exist_ok=True)
+        path = _cache_path(profile.pt_pin)
+        # 并发线程会同时刷新同一个账号的资料，串行写入并用线程专属临时文件，避免互相替换后 FileNotFoundError
+        temporary = "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())
+        with open(temporary, "w", encoding="utf-8") as handle:
+            json.dump(profile.to_dict(), handle, ensure_ascii=False, indent=2)
+        try:
+            os.replace(temporary, path)
+        except OSError:
+            try:
+                os.remove(temporary)
+            except OSError:
+                pass
+            raise
+        return path
 
 
 def load_profile(pin: str) -> Optional[DeviceProfile]:

@@ -75,7 +75,8 @@ public class LoginActivity extends Activity {
         root.addView(top);
 
         status = new TextView(this);
-        status.setText("请在下方登录京东账号（可用短信验证码或密码）。登录成功后会自动读取 pt_key / pt_pin，只保存在本机。");
+        status.setText("每次打开都会清空网页登录状态，可直接登录并添加新账号（或更新已有账号）。"
+                + "登录成功后自动读取 pt_key / pt_pin，只保存在本机。");
         status.setTextSize(12);
         status.setTextColor(0xFF666666);
         status.setPadding(dp(12), 0, dp(12), dp(6));
@@ -135,7 +136,21 @@ public class LoginActivity extends Activity {
         root.addView(bottom);
 
         Ui.setEdgeToEdgeContent(this, root, Color.WHITE);
-        webView.loadUrl(LOGIN_URL);
+        // 先清掉上一次网页登录留下的 Cookie，避免登录页自动跳成旧账号，无法添加新账号
+        cm.removeAllCookies(ok -> {
+            try {
+                cm.flush();
+            } catch (Throwable ignored) {
+            }
+            ui.post(() -> {
+                if (!finished) webView.loadUrl(LOGIN_URL);
+            });
+        });
+        ui.postDelayed(() -> {
+            if (!finished && TextUtils.isEmpty(webView.getUrl())) {
+                webView.loadUrl(LOGIN_URL);
+            }
+        }, 1800);
     }
 
     @Override

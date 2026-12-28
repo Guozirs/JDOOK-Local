@@ -2,10 +2,10 @@
  "base": "app/src/main/assets/",
  "files": {
   "jdook/CommonUtils.py": "312386f2308bb1c1f704dd8809fb425df225f005f708aec33e4e6004d5879241",
-  "jdook/account_common.py": "7db60136becc4b021bfe25faf81d3c495104a7f5731f04aa00d36d4eab0378e4",
+  "jdook/account_common.py": "cdf1ef747510a8f9a8d614b7e3ccaa9b470c90e4db27a3e192c3f57666aa6724",
   "jdook/aesbox.py": "fae611a9878cbb7086c7f818aae89880964a3ce3c21d043d0194e7405fbc6ed4",
   "jdook/author_box.py": "bbd97eda4ba41e9ab4b40c3f6afb3d159a7dc20dcb05e2ab53f48ef9aa4a463f",
-  "jdook/author_tasks.py": "d8e16a9ed6d9a96350352441da75daa7eeb1bb7f6c209f519aebb125dd56f5c4",
+  "jdook/author_tasks.py": "7582cf3c974f1e0e2326f6be5a754ed8d8678f22d8928cca3ae7d00f63829a5b",
   "jdook/edge_bridge.py": "05fb25bb1067fb7882c580fc3849672fcaf002425e63b49c768f7800c129430d",
   "jdook/ja4_client.py": "aad55e6a85436445bb5bf72dbafac9a906c8d4d72bb88208227eb898aaf12196",
   "jdook/jd_aizb.py": "c77dcb12befc36bf59e7c87a0ee16822346e996cfd6b42d58e5169c8b77f74e7",
@@ -91,5 +91,5 @@
   "tasks.json": "01bf18a9fdc80c198c1641373bb078e85406e21f2df87f1fc7c709b635f8a0c2"
  },
  "repo": "Guozirs/JDOOK-Local",
- "version": "1.0.2"
+ "version": "1.0.3"
 }

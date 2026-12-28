@@ -13,6 +13,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -56,7 +57,6 @@ public class MainActivity extends Activity {
     private static final int ACCENT = 0xFFD81E06;
     private static final int TAB_ON = 0xFFFFFFFF;
     private static final int TAB_OFF = 0xFFE3E5E8;
-    private static final String SCRIPTS_VERSION = "1.0.1";
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
@@ -82,6 +82,8 @@ public class MainActivity extends Activity {
 
     private ScrollView logScroll;
     private TextView logView;
+    private CheckBox logAutoScrollBox;
+    private boolean logAutoScroll = true;
     private final StringBuilder logBuf = new StringBuilder();
     private final StringBuilder pendingLog = new StringBuilder();
     private boolean logFlushPosted = false;
@@ -90,9 +92,12 @@ public class MainActivity extends Activity {
     private TextView accountsHint;
     private TextView moduleStatus;
     private CheckBox autoSyncBox;
+    private final List<String> accountPins = new ArrayList<>();
 
     private ScrollView earningsScroll;
     private TextView earningsView;
+    private Button earningsPickerBtn;
+    private String earningsPin = "";
 
     private volatile boolean running = false;
     private volatile boolean backendReady = false;
@@ -104,6 +109,8 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("jdook", MODE_PRIVATE);
+        logAutoScroll = prefs.getBoolean("log_auto_scroll", true);
+        earningsPin = prefs.getString("earnings_pin", "");
         XposedManager.init(this);
         WebEngine.init(this);
         buildUi();
@@ -195,32 +202,41 @@ public class MainActivity extends Activity {
         root.setBackgroundColor(BG);
 
         // header
-        LinearLayout header = row();
-        header.setPadding(dp(14), dp(10), dp(14), dp(6));
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setPadding(dp(14), dp(10), dp(14), dp(4));
+        LinearLayout titleRow = row();
         TextView title = new TextView(this);
         title.setText("JDOOK 本地任务");
         title.setTextSize(18);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextColor(TEXT);
-        header.addView(title, weightLp(1));
+        titleRow.addView(title, weightLp(1));
         checkUpdateBtn = new Button(this);
         checkUpdateBtn.setText("检查更新");
         checkUpdateBtn.setAllCaps(false);
-        checkUpdateBtn.setTextSize(12);
+        checkUpdateBtn.setTextSize(13);
+        checkUpdateBtn.setTypeface(Typeface.DEFAULT_BOLD);
         checkUpdateBtn.setTextColor(ACCENT);
-        checkUpdateBtn.setBackground(roundBg(0xFFFFFFFF, 8));
-        checkUpdateBtn.setPadding(dp(10), dp(2), dp(10), dp(2));
-        checkUpdateBtn.setMinimumHeight(0);
-        checkUpdateBtn.setMinimumWidth(0);
+        GradientDrawable updateBg = new GradientDrawable();
+        updateBg.setColor(0xFFFFFFFF);
+        updateBg.setCornerRadius(dp(17));
+        updateBg.setStroke(dp(1), ACCENT);
+        checkUpdateBtn.setBackground(updateBg);
+        checkUpdateBtn.setPadding(dp(16), 0, dp(16), 0);
+        checkUpdateBtn.setMinHeight(dp(34));
+        checkUpdateBtn.setMinimumWidth(dp(84));
+        checkUpdateBtn.setMinWidth(dp(84));
+        checkUpdateBtn.setGravity(Gravity.CENTER);
         checkUpdateBtn.setStateListAnimator(null);
         checkUpdateBtn.setOnClickListener(v -> manualCheckUpdate());
-        LinearLayout.LayoutParams cup = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cup.rightMargin = dp(8);
-        header.addView(checkUpdateBtn, cup);
+        titleRow.addView(checkUpdateBtn, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        header.addView(titleRow);
         statusView = new TextView(this);
         statusView.setText("初始化中…");
         statusView.setTextSize(12);
         statusView.setTextColor(SUB);
+        statusView.setPadding(0, dp(2), 0, 0);
         header.addView(statusView);
         root.addView(header);
 
@@ -347,28 +363,63 @@ public class MainActivity extends Activity {
         logPanel.setPadding(dp(10), 0, dp(10), dp(8));
         LinearLayout logHead = row();
         Button clearLog = makeButton("清空日志", false);
+        clearLog.setTextSize(12);
+        clearLog.setPadding(dp(10), dp(4), dp(10), dp(4));
+        clearLog.setMinimumWidth(0);
+        clearLog.setMinWidth(0);
         clearLog.setOnClickListener(v -> {
             logBuf.setLength(0);
             logView.setText("");
         });
         logHead.addView(clearLog);
-        TextView logHint = new TextView(this);
-        logHint.setText("运行中的脚本输出");
-        logHint.setTextSize(12);
-        logHint.setTextColor(SUB);
-        logHint.setGravity(Gravity.END);
-        logHead.addView(logHint, weightLp(1));
+        View logSpacer = new View(this);
+        // 用固定高度 1px + weight 横向撑开；直接 WRAP_CONTENT 会在 AT_MOST 高度下被撑满整行
+        logHead.addView(logSpacer, new LinearLayout.LayoutParams(0, 1, 1));
+        Button topLog = makeButton("顶部", false);
+        topLog.setTextSize(12);
+        topLog.setPadding(dp(10), dp(4), dp(10), dp(4));
+        topLog.setMinimumWidth(0);
+        topLog.setMinWidth(0);
+        topLog.setOnClickListener(v -> scrollLogToTop());
+        logHead.addView(topLog, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        Button bottomLog = makeButton("底部", false);
+        bottomLog.setTextSize(12);
+        bottomLog.setPadding(dp(10), dp(4), dp(10), dp(4));
+        bottomLog.setMinimumWidth(0);
+        bottomLog.setMinWidth(0);
+        LinearLayout.LayoutParams blp = lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.leftMargin = dp(4);
+        bottomLog.setOnClickListener(v -> scrollLogToBottom());
+        logHead.addView(bottomLog, blp);
+        logAutoScrollBox = new CheckBox(this);
+        logAutoScrollBox.setText("自动滚动");
+        logAutoScrollBox.setTextSize(13);
+        logAutoScrollBox.setTextColor(TEXT);
+        logAutoScrollBox.setPadding(dp(4), 0, 0, 0);
+        logAutoScrollBox.setChecked(logAutoScroll);
+        logAutoScrollBox.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            logAutoScroll = isChecked;
+            prefs.edit().putBoolean("log_auto_scroll", isChecked).apply();
+            if (isChecked) {
+                scrollLogToBottom();
+            }
+        });
+        LinearLayout.LayoutParams wlp = lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        wlp.leftMargin = dp(4);
+        logHead.addView(logAutoScrollBox, wlp);
         logPanel.addView(logHead);
 
         logScroll = new ScrollView(this);
+        logScroll.setBackground(roundBg(CARD, 10));
+        logScroll.setPadding(dp(6), dp(6), dp(6), dp(6));
         logView = new TextView(this);
         logView.setTypeface(Typeface.MONOSPACE);
         logView.setTextSize(11);
         logView.setTextColor(TEXT);
-        logView.setBackground(roundBg(CARD, 10));
-        logView.setPadding(dp(8), dp(8), dp(8), dp(8));
+        logView.setPadding(dp(4), dp(4), dp(4), dp(4));
         logView.setTextIsSelectable(true);
-        logScroll.addView(logView);
+        logScroll.addView(logView, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1);
         llp.topMargin = dp(6);
         logPanel.addView(logScroll, llp);
@@ -435,16 +486,29 @@ public class MainActivity extends Activity {
         earningsPanel.setOrientation(LinearLayout.VERTICAL);
         earningsPanel.setPadding(dp(10), 0, dp(10), dp(8));
         LinearLayout earnHead = row();
+        earningsPickerBtn = makeButton("账号：全部账号 ▾", false);
+        earningsPickerBtn.setTextSize(13);
+        earningsPickerBtn.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        earningsPickerBtn.setMaxLines(1);
+        earningsPickerBtn.setEllipsize(TextUtils.TruncateAt.END);
+        earningsPickerBtn.setOnClickListener(v -> showEarningsAccountPicker());
+        LinearLayout.LayoutParams ep = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        earnHead.addView(earningsPickerBtn, ep);
         Button reloadEarn = makeButton("刷新收益", false);
+        reloadEarn.setTextSize(13);
         reloadEarn.setOnClickListener(v -> loadEarnings());
-        earnHead.addView(reloadEarn);
+        LinearLayout.LayoutParams rlp = lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.leftMargin = dp(6);
+        earnHead.addView(reloadEarn, rlp);
+        earningsPanel.addView(earnHead);
+        updateEarningsPickerLabel();
+
         TextView earnHint = new TextView(this);
-        earnHint.setText("数据来自本机 cache/earnings");
+        earnHint.setText("数据来自本机 cache/earnings；点左侧可切换查看单个账号");
         earnHint.setTextSize(12);
         earnHint.setTextColor(SUB);
-        earnHint.setGravity(Gravity.END);
-        earnHead.addView(earnHint, weightLp(1));
-        earningsPanel.addView(earnHead);
+        earnHint.setPadding(0, dp(4), 0, 0);
+        earningsPanel.addView(earnHint);
 
         earningsScroll = new ScrollView(this);
         earningsView = new TextView(this);
@@ -471,7 +535,10 @@ public class MainActivity extends Activity {
             tabBtns[i].setBackground(roundBg(i == idx ? TAB_ON : TAB_OFF, 8));
             tabBtns[i].setTypeface(i == idx ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         }
-        if (idx == 3) loadEarnings();
+        if (idx == 3) {
+            loadEarnings();
+            refreshAccounts();
+        }
         if (idx == 2) refreshAccounts();
     }
 
@@ -954,12 +1021,34 @@ public class MainActivity extends Activity {
             pendingLog.setLength(0);
         }
         if (chunk.isEmpty()) return;
+        boolean follow = logAutoScroll || isLogAtBottom();
         logBuf.append(chunk);
         if (logBuf.length() > 160000) {
             int cut = logBuf.length() - 140000;
             logBuf.delete(0, cut);
         }
         logView.setText(logBuf.toString());
+        if (follow) {
+            logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
+        }
+    }
+
+    private boolean isLogAtBottom() {
+        if (logScroll == null || logScroll.getChildCount() == 0) return true;
+        View child = logScroll.getChildAt(0);
+        int viewport = logScroll.getHeight() - logScroll.getPaddingTop() - logScroll.getPaddingBottom();
+        if (viewport <= 0) return true;
+        int max = Math.max(0, child.getHeight() - viewport);
+        return logScroll.getScrollY() >= max - dp(40);
+    }
+
+    private void scrollLogToTop() {
+        if (logScroll == null) return;
+        logScroll.post(() -> logScroll.fullScroll(View.FOCUS_UP));
+    }
+
+    private void scrollLogToBottom() {
+        if (logScroll == null) return;
         logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
     }
 
@@ -970,7 +1059,10 @@ public class MainActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(16), dp(8), dp(16), 0);
         TextView tip = new TextView(this);
-        tip.setText("粘贴京东 Cookie，例如：\npt_key=AAJxxx; pt_pin=jd_xxx;\n也可以直接粘贴 App 抓包里的整段 Cookie。");
+        tip.setText("粘贴京东 Cookie（pt_key / pt_pin）：\n"
+                + "1. 可以直接粘贴 App 抓包里的整段 Cookie；\n"
+                + "2. 也可以粘贴新账号的 Cookie 来添加新账号，已有账号则会更新 Cookie；\n"
+                + "3. 支持一次粘贴多条，用换行或 & 分隔。");
         tip.setTextSize(13);
         tip.setTextColor(SUB);
         box.addView(tip);
@@ -1006,17 +1098,35 @@ public class MainActivity extends Activity {
                 try {
                     JSONObject o = new JSONObject(out);
                     JSONArray arr = o.optJSONArray("results");
-                    if (arr != null) {
+                    if (arr != null && arr.length() > 0) {
+                        int added = 0;
+                        int updated = 0;
+                        int okCount = 0;
                         for (int i = 0; i < arr.length(); i++) {
                             JSONObject r = arr.getJSONObject(i);
                             appendLog("[账号] " + r.optString("pin") + "：" + r.optString("message"));
+                            if (r.optBoolean("ok", false)) okCount++;
+                            if (r.optBoolean("added", false)) added++;
+                            else updated++;
                         }
+                        StringBuilder t = new StringBuilder();
+                        if (added > 0) t.append("已添加 ").append(added).append(" 个新账号");
+                        if (updated > 0) {
+                            if (t.length() > 0) t.append("，");
+                            t.append("已更新 ").append(updated).append(" 个现有账号");
+                        }
+                        if (okCount < arr.length()) {
+                            t.append("（部分设备令牌获取失败，可稍后点刷新资料）");
+                        }
+                        toast(t.toString());
                     } else {
-                        appendLog("[账号] " + o.optString("message", "添加失败"));
+                        String msg = o.optString("message", "添加失败");
+                        appendLog("[账号] " + msg);
+                        toast(msg);
                     }
-                    toast(o.optBoolean("ok", false) ? "账号已就绪" : "账号已保存，部分资料需刷新");
                 } catch (Throwable t) {
                     appendLog("[账号] 返回异常: " + out);
+                    toast("导入返回异常");
                 }
                 setStatus("就绪");
                 refreshAccounts();
@@ -1077,6 +1187,21 @@ public class MainActivity extends Activity {
         } catch (Throwable t) {
             arr = new JSONArray();
         }
+        accountPins.clear();
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            String pin = o.optString("pin");
+            if (!pin.isEmpty()) accountPins.add(pin);
+        }
+        boolean pinDropped = false;
+        if (!earningsPin.isEmpty() && !accountPins.contains(earningsPin)) {
+            earningsPin = "";
+            prefs.edit().putString("earnings_pin", "").apply();
+            pinDropped = true;
+        }
+        updateEarningsPickerLabel();
+        if (pinDropped && currentTab == 3) loadEarnings();
         if (arr.length() == 0) {
             TextView empty = new TextView(this);
             empty.setText("还没有账号。点上面「网页登录添加」登录京东，或「粘贴 Cookie」导入。");
@@ -1139,18 +1264,55 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------------ earnings
 
+    private void updateEarningsPickerLabel() {
+        if (earningsPickerBtn == null) return;
+        earningsPickerBtn.setText("账号：" + (earningsPin.isEmpty() ? "全部账号" : earningsPin) + " ▾");
+    }
+
+    private void showEarningsAccountPicker() {
+        final List<String> pins = new ArrayList<>(accountPins);
+        if (pins.isEmpty()) {
+            toast("还没有账号，先到「账号」页添加");
+            refreshAccounts();
+            return;
+        }
+        final List<String> labels = new ArrayList<>();
+        labels.add("全部账号");
+        labels.addAll(pins);
+        int checked = 0;
+        if (!earningsPin.isEmpty()) {
+            int idx = pins.indexOf(earningsPin);
+            if (idx >= 0) checked = idx + 1;
+        }
+        final String[] items = labels.toArray(new String[0]);
+        new AlertDialog.Builder(this)
+                .setTitle("选择要查看收益的账号")
+                .setSingleChoiceItems(items, checked, (d, which) -> {
+                    String newPin = which == 0 ? "" : pins.get(which - 1);
+                    earningsPin = newPin;
+                    prefs.edit().putString("earnings_pin", earningsPin).apply();
+                    updateEarningsPickerLabel();
+                    d.dismiss();
+                    loadEarnings();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
     private void loadEarnings() {
         if (!backendReady) return;
+        final String pin = earningsPin;
         earningsView.setText("读取中…");
         new Thread(() -> {
             String text;
             try {
-                text = Python.getInstance().getModule("runner").callAttr("earnings_text").toString();
+                text = Python.getInstance().getModule("runner").callAttr("earnings_text", pin).toString();
             } catch (Throwable t) {
                 text = "读取失败: " + t;
             }
             final String out = text;
             ui.post(() -> {
+                if (!pin.equals(earningsPin)) return;
                 earningsView.setText(out);
                 earningsScroll.post(() -> earningsScroll.fullScroll(View.FOCUS_UP));
             });

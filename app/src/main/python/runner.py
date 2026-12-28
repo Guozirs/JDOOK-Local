@@ -102,18 +102,48 @@ def _upsert_account(pin: str, pt_key: str) -> None:
 
 
 def _parse_cookie(text: str) -> List[Tuple[str, str]]:
+    """支持一条或多条 Cookie；pt_key 与 pt_pin 分在两行或顺序混排时也能配对。"""
+    text = text or ""
     pairs: List[Tuple[str, str]] = []
     seen = set()
-    for chunk in re.split(r"[\r\n&]+", text or ""):
-        key = re.search(r"pt_key=([^;\s&]+)", chunk)
-        pin = re.search(r"pt_pin=([^;\s&]+)", chunk)
-        if not key or not pin:
+
+    def add(key: str, pin: str) -> None:
+        key = (key or "").strip()
+        pin = (pin or "").strip()
+        if not key or not pin or pin in seen:
+            return
+        seen.add(pin)
+        pairs.append((key, pin))
+
+    for chunk in re.split(r"[\r\n&]+", text):
+        keys = re.findall(r"pt_key=([^;\s&]+)", chunk)
+        pins = re.findall(r"pt_pin=([^;\s&]+)", chunk)
+        if not keys or not pins:
             continue
-        p = pin.group(1)
-        if p in seen:
-            continue
-        seen.add(p)
-        pairs.append((key.group(1), p))
+        if len(keys) == len(pins):
+            for k, p in zip(keys, pins):
+                add(k, p)
+        elif len(keys) == 1:
+            for p in pins:
+                add(keys[0], p)
+        elif len(pins) == 1:
+            for k in keys:
+                add(k, pins[0])
+    if pairs:
+        return pairs
+    # 找不到完整片段时，按整段文本里的出现顺序配对
+    keys = re.findall(r"pt_key=([^;\s&]+)", text)
+    pins = re.findall(r"pt_pin=([^;\s&]+)", text)
+    if keys and pins:
+        if len(keys) == len(pins):
+            for k, p in zip(keys, pins):
+                add(k, p)
+        elif len(keys) == 1:
+            for p in pins:
+                add(keys[0], p)
+        elif len(pins) == 1:
+            for k in keys:
+                add(k, pins[0])
     return pairs
 
 
@@ -261,10 +291,12 @@ def add_account(cookie_text: str, extras_json: str = "") -> str:
         wg_new = ""
     ac = _ac()
     from urllib.parse import unquote
+    existing_pins = {str(x.get("pin") or "") for x in _load_accounts()}
     results = []
     all_ok = True
     for pt_key, pin_raw in pairs:
         pin = unquote(pin_raw).strip()
+        is_new = pin not in existing_pins
         try:
             prof = ac.load_profile(pin)
         except Exception:
@@ -282,14 +314,17 @@ def add_account(cookie_text: str, extras_json: str = "") -> str:
         wg_set = bool(str(prof.wg_token or "").strip()) and str(prof.wg_token or "") != wg_before
         ac.save_profile(prof)
         _upsert_account(pin, pt_key)
+        existing_pins.add(pin)
         if not ok_eid:
             all_ok = False
-        message = "已添加" if ok_eid else ("已保存，但设备令牌获取失败：" + note)
+        action = "已添加为新账号" if is_new else "已更新现有账号"
+        message = action if ok_eid else ("已保存为新账号" if is_new else "已保存") + "，但设备令牌获取失败：" + note
         if wg_set:
             message += "（已同步 wg-sdk-token）"
         results.append({
             "pin": pin,
             "ok": ok_eid,
+            "added": is_new,
             "has_wg": bool(str(prof.wg_token or "").strip()),
             "message": message,
         })
@@ -819,22 +854,44 @@ def stop() -> str:
 
 # --------------------------------------------------------------------- earnings
 
-def earnings_text() -> str:
+_EARNINGS_LOCK = threading.Lock()
+
+
+def earnings_text(pin: str = "") -> str:
+    """pin 为空时输出全部账号的收益；指定 pin 时只显示这个账号。"""
+    pin = str(pin or "").strip()
     buf = io.StringIO()
-    old_out, old_err = sys.stdout, sys.stderr
-    try:
-        os.chdir(_SCRIPT_DIR)
-        if _SCRIPT_DIR not in sys.path:
-            sys.path.insert(0, _SCRIPT_DIR)
-        import jdlocal
-        jdlocal.purge_state()
-        sys.stdout = buf
-        sys.stderr = buf
-        import jd_sytj
-        jd_sytj.main()
-    except BaseException as exc:
-        buf.write("\n读取收益失败: %s" % exc)
-    finally:
-        sys.stdout, sys.stderr = old_out, old_err
+    with _EARNINGS_LOCK:
+        old_out, old_err = sys.stdout, sys.stderr
+        try:
+            os.chdir(_SCRIPT_DIR)
+            if _SCRIPT_DIR not in sys.path:
+                sys.path.insert(0, _SCRIPT_DIR)
+            import jdlocal
+            jdlocal.purge_state()
+            sys.stdout = buf
+            sys.stderr = buf
+            import jd_sytj
+            # jd_sytj 会被缓存复用，过滤函数必须基于原始 loader 并始终还原，避免多次切换账号后叠加过滤
+            original = getattr(jd_sytj, "_jdook_original_load_all", None)
+            if original is None:
+                original = jd_sytj.load_all_earnings
+                jd_sytj._jdook_original_load_all = original
+            if pin:
+                def only_pin():
+                    return [row for row in original() if str(row.get("pin") or "") == pin]
+                jd_sytj.load_all_earnings = only_pin
+            else:
+                jd_sytj.load_all_earnings = original
+            try:
+                jd_sytj.main()
+            finally:
+                jd_sytj.load_all_earnings = original
+        except BaseException as exc:
+            buf.write("\n读取收益失败: %s" % exc)
+        finally:
+            sys.stdout, sys.stderr = old_out, old_err
     text = buf.getvalue().strip()
+    if pin and ("没有京豆或红包记录" in text or not text):
+        return "账号 %s：最近三天没有收益记录" % pin
     return text if text else "暂无收益记录"

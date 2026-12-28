@@ -204,6 +204,27 @@ PROXY_ONCE_OLD = '''        def once():
 '''
 
 
+SAVE_PROFILE = '''_PROFILE_SAVE_LOCK = threading.Lock()
+
+
+def save_profile(profile: DeviceProfile) -> str:
+    with _PROFILE_SAVE_LOCK:
+        os.makedirs(ACCOUNT_CACHE_DIR, exist_ok=True)
+        path = _cache_path(profile.pt_pin)
+        temporary = "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())
+        with open(temporary, "w", encoding="utf-8") as handle:
+            json.dump(profile.to_dict(), handle, ensure_ascii=False, indent=2)
+        try:
+            os.replace(temporary, path)
+        except OSError:
+            try:
+                os.remove(temporary)
+            except OSError:
+                pass
+            raise
+        return path
+'''
+
 def main():
     if os.path.isdir(DST):
         shutil.rmtree(DST)
@@ -237,6 +258,7 @@ def main():
     patch_def("jd_xszq.py", "zelda_body", ZELDA)
     patch_def("jd_gentoken.py", "make_h5st_signer", GENTOKEN_SIGNER)
     patch_def("jd_yjwc.py", "run_task", YJWC_RUN_TASK)
+    patch_def("account_common.py", "save_profile", SAVE_PROFILE)
 
     tasks = []
     for name in sorted(os.listdir(DST)):
