@@ -338,7 +338,7 @@ public class MainActivity extends Activity {
         tasksPanel.addView(threadRow);
 
         concurrentAccountsBox = new CheckBox(this);
-        concurrentAccountsBox.setText("单任务时并发所有账号（每个账号一个线程）");
+        concurrentAccountsBox.setText("并发所有账号（每个任务内所有账号同时执行）");
         concurrentAccountsBox.setTextSize(13);
         concurrentAccountsBox.setTextColor(TEXT);
         concurrentAccountsBox.setPadding(0, dp(2), 0, 0);
@@ -374,7 +374,7 @@ public class MainActivity extends Activity {
         tasksPanel.addView(runRow);
 
         progressView = new TextView(this);
-        progressView.setText("勾选任务后点「开始执行」；「一键完成」会直接跑完全部京豆任务（统计任务不参与）。线程数控制同时执行的任务数（1-9）。开启「单任务时并发所有账号」且只选 1 个任务时，所有账号同时执行。");
+        progressView.setText("勾选任务后点「开始执行」；「一键完成」会直接跑完全部京豆任务（统计任务不参与）。线程数控制同时执行的任务数（1-9）。勾选「并发所有账号」时，每个任务内部的所有账号会各用一条线程同时执行。");
         progressView.setTextSize(12);
         progressView.setTextColor(SUB);
         progressView.setPadding(0, dp(6), 0, 0);
@@ -755,7 +755,7 @@ public class MainActivity extends Activity {
 
     private void startRunFiles(List<String> files) {
         final int threads = getThreads();
-        final boolean conc = concurrentAccounts && files.size() == 1;
+        final boolean conc = concurrentAccounts;
         running = true;
         runBtn.setEnabled(false);
         oneClickBtn.setEnabled(false);
@@ -763,14 +763,14 @@ public class MainActivity extends Activity {
         if (threadsBar != null) threadsBar.setEnabled(false);
         if (concurrentAccountsBox != null) concurrentAccountsBox.setEnabled(false);
         if (conc) {
-            progressView.setText("正在执行…（单任务并发所有账号）");
+            progressView.setText("正在执行…（共 " + files.size() + " 个任务，并发所有账号，任务线程 " + threads + "）");
         } else {
             progressView.setText("正在执行…（共 " + files.size() + " 个任务，线程 " + threads + "）");
         }
         switchTab(1);
         appendLog("----------------------------------------");
         if (conc) {
-            appendLog("准备执行单任务 " + files.size() + " 个：并发所有账号");
+            appendLog("准备执行 " + files.size() + " 个任务：并发所有账号（任务线程 " + threads + "）");
         } else {
             appendLog("准备执行 " + files.size() + " 个任务（线程 " + threads + "）");
         }

@@ -1027,22 +1027,20 @@ def _run_concurrent(files: List[str], cb, workers: int) -> str:
     }, ensure_ascii=False)
 
 
-def _run_single_task_accounts(fname: str, cb, accounts: List[Tuple[str, str]]) -> str:
-    """单个任务 + 并发所有账号：每个账号一个线程、一个独立的 JD_COOKIE，同时执行同一个脚本。"""
-    base = os.path.basename(fname)
-    path = os.path.join(_SCRIPT_DIR, base)
-    name = _task_name(base)
-    total = len(accounts)
+def _run_accounts_concurrent(files: List[str], cb, workers: int) -> str:
+    """并发所有账号：每个任务内部所有启用账号同时执行（每个账号一个线程、独立 JD_COOKIE），任务之间仍按线程数并发。"""
+    total = len(files)
     old_out, old_err = sys.stdout, sys.stderr
     mux = _MuxTap(_LineTap(cb))
     summary_map: Dict[int, Dict[str, str]] = {}
     lock = threading.Lock()
     state = {"stopped": False}
+    accounts = _account_cookies()
     try:
         sys.stdout = mux
         sys.stderr = mux
         _install_thread_env()
-        print("========== 开始执行 %s：并发 %d 个账号 ==========" % (name, total))
+        print("========== \u5f00\u59cb\u6267\u884c %d \u4e2a\u4efb\u52a1\uff08\u5e76\u53d1\u6240\u6709\u8d26\u53f7\uff0c\u4efb\u52a1\u7ebf\u7a0b %d\uff09 ==========" % (total, workers))
         _refresh_accounts_before_run(cb)
         try:
             import jdlocal
@@ -1050,23 +1048,26 @@ def _run_single_task_accounts(fname: str, cb, accounts: List[Tuple[str, str]]) -
         except Exception:
             pass
         _install_account_shim()
-        try:
-            cb.onTaskStart(base, name)
-        except Exception:
-            pass
+        q = queue.Queue()
+        for index, fname in enumerate(files, 1):
+            base = os.path.basename(fname)
+            path = os.path.join(_SCRIPT_DIR, base)
+            if base != fname or not os.path.isfile(path):
+                cb.onLine("[跳过] %s 不存在" % fname)
+                summary_map[index] = {"file": fname, "status": "skip", "detail": "文件不存在"}
+                continue
+            q.put((index, base, path, _task_name(base)))
 
-        def worker(index: int, pin: str, cookie: str):
+        def run_account(base: str, path: str, name: str, pin: str, cookie: str, a_index: int, a_total: int):
             if _STOP.is_set():
-                with lock:
-                    state["stopped"] = True
-                return
+                return "stopped", "已停止"
             tap = _LineTap(cb, tag="%s·%s" % (name, pin))
             _TLS.tap = tap
             _TLS.script_path = path
             _TLS.env = {"JD_COOKIE": cookie}
             try:
                 cb.onLine("")
-                cb.onLine("========== [%d/%d] %s · %s ==========" % (index, total, name, pin))
+                cb.onLine("========== [%s] %s · %s\uff08%d/%d\uff09 ==========" % (base, name, pin, a_index, a_total))
             except Exception:
                 pass
             status, detail = "ok", ""
@@ -1086,7 +1087,6 @@ def _run_single_task_accounts(fname: str, cb, accounts: List[Tuple[str, str]]) -
                         raise _StopRun()
             except _StopRun:
                 status, detail = "stopped", "已停止"
-                state["stopped"] = True
             except SystemExit as exc:
                 code = exc.code
                 if code is None or code == 0:
@@ -1107,35 +1107,91 @@ def _run_single_task_accounts(fname: str, cb, accounts: List[Tuple[str, str]]) -
                 _TLS.script_path = ""
                 _TLS.env = None
             try:
-                cb.onLine("---------- %s · %s：%s%s ----------" % (
+                cb.onLine("---------- %s · %s\uff1a%s%s ----------" % (
                     name, pin,
                     {"ok": "完成", "fail": "失败", "stopped": "已停止", "skip": "跳过"}.get(status, status),
-                    ("（%s）" % detail) if detail else ""))
+                    ("\uff08%s\uff09" % detail) if detail else ""))
             except Exception:
                 pass
-            with lock:
-                summary_map[index] = {"file": base, "name": "%s · %s" % (name, pin), "status": status, "detail": detail}
+            return status, detail
 
-        threads = []
-        for index, (pin, cookie) in enumerate(accounts, 1):
-            t = threading.Thread(target=worker, args=(index, pin, cookie), name="jdook-acct-%d" % index)
+        def worker():
+            while True:
+                if _STOP.is_set():
+                    with lock:
+                        state["stopped"] = True
+                    return
+                try:
+                    index, base, path, name = q.get_nowait()
+                except queue.Empty:
+                    return
+                try:
+                    cb.onTaskStart(base, name)
+                except Exception:
+                    pass
+                if not accounts:
+                    cb.onLine("[跳过] %s：没有可执行的账号" % name)
+                    with lock:
+                        summary_map[index] = {"file": base, "name": name, "status": "skip", "detail": "没有账号"}
+                    try:
+                        cb.onTaskEnd(base, "skip", "没有账号")
+                    except Exception:
+                        pass
+                    continue
+                cb.onLine("")
+                cb.onLine("========== [%d/%d] %s (%s)\uff1a\u5e76\u53d1 %d \u4e2a\u8d26\u53f7 ==========" % (index, total, name, base, len(accounts)))
+                acct_results: Dict[int, Tuple[str, str]] = {}
+
+                def run_one(ai: int, pin: str, cookie: str):
+                    res = run_account(base, path, name, pin, cookie, ai, len(accounts))
+                    with lock:
+                        acct_results[ai] = res
+
+                acct_threads = []
+                for a_index, (pin, cookie) in enumerate(accounts, 1):
+                    t = threading.Thread(target=run_one, args=(a_index, pin, cookie), name="jdook-acct-%d" % a_index)
+                    t.daemon = True
+                    acct_threads.append(t)
+                    t.start()
+                for t in acct_threads:
+                    t.join()
+                statuses = [acct_results[i][0] for i in sorted(acct_results)]
+                details = [acct_results[i][1] for i in sorted(acct_results) if acct_results[i][1]]
+                if any(s == "fail" for s in statuses):
+                    t_status, t_detail = "fail", "; ".join(details)[:300]
+                elif any(s == "stopped" for s in statuses) or _STOP.is_set():
+                    t_status, t_detail = "stopped", "已停止"
+                else:
+                    t_status, t_detail = "ok", ""
+                if t_status == "stopped":
+                    with lock:
+                        state["stopped"] = True
+                ok_accounts = sum(1 for s in statuses if s == "ok")
+                try:
+                    cb.onLine("---------- %s\uff1a%s\uff08\u8d26\u53f7\u6210\u529f %d / \u5171 %d\uff09 ----------" % (
+                        name, {"ok": "完成", "fail": "失败", "stopped": "已停止", "skip": "跳过"}.get(t_status, t_status),
+                        ok_accounts, len(statuses)))
+                except Exception:
+                    pass
+                with lock:
+                    summary_map[index] = {"file": base, "name": name, "status": t_status, "detail": t_detail}
+                try:
+                    cb.onTaskEnd(base, t_status, t_detail)
+                except Exception:
+                    pass
+
+        task_threads = []
+        for i in range(min(max(1, workers), max(1, len(files)))):
+            t = threading.Thread(target=worker, name="jdook-task-%d" % (i + 1))
             t.daemon = True
-            threads.append(t)
+            task_threads.append(t)
             t.start()
-        for t in threads:
+        for t in task_threads:
             t.join()
         if state["stopped"] or _STOP.is_set():
             state["stopped"] = True
-        summary = [summary_map[i] for i in sorted(summary_map)]
-        ok_count = sum(1 for x in summary if x["status"] == "ok")
-        fail_count = sum(1 for x in summary if x["status"] == "fail")
         try:
-            cb.onLine("========== %s：已停止 ==========" % name if state["stopped"]
-                      else "========== %s：全部账号结束（成功 %d / 失败 %d） ==========" % (name, ok_count, fail_count))
-        except Exception:
-            pass
-        try:
-            cb.onTaskEnd(base, "stopped" if state["stopped"] else ("ok" if fail_count == 0 else "fail"), "")
+            cb.onLine("========== 已停止 ==========" if state["stopped"] else "========== 全部结束 ==========")
         except Exception:
             pass
     finally:
@@ -1150,12 +1206,15 @@ def _run_single_task_accounts(fname: str, cb, accounts: List[Tuple[str, str]]) -
             jdlocal.purge_state()
         except Exception:
             pass
+    summary = [summary_map[i] for i in sorted(summary_map)]
+    ok_count = sum(1 for x in summary if x["status"] == "ok")
+    fail_count = sum(1 for x in summary if x["status"] == "fail")
     return json.dumps({
         "ok": True,
-        "done": sum(1 for x in summary_map.values() if x["status"] == "ok"),
-        "failed": sum(1 for x in summary_map.values() if x["status"] == "fail"),
+        "done": ok_count,
+        "failed": fail_count,
         "stopped": bool(state["stopped"]),
-        "tasks": [summary_map[i] for i in sorted(summary_map)],
+        "tasks": summary,
     }, ensure_ascii=False)
 
 
@@ -1180,14 +1239,10 @@ def run_tasks(files_json: str, cb, threads: Any = 1, concurrent_accounts: Any = 
     os.environ["JD_COOKIE"] = cookie
 
     workers = _threads_count(threads)
+    if bool(concurrent_accounts):
+        return _run_accounts_concurrent(files, cb, workers)
     if workers > 1 and len(files) > 1:
         return _run_concurrent(files, cb, workers)
-    if bool(concurrent_accounts) and len(files) == 1:
-        base = os.path.basename(files[0])
-        path = os.path.join(_SCRIPT_DIR, base)
-        accounts = _account_cookies()
-        if base == files[0] and os.path.isfile(path) and len(accounts) > 1:
-            return _run_single_task_accounts(files[0], cb, accounts)
 
     old_out, old_err = sys.stdout, sys.stderr
     tap = _LineTap(cb)
