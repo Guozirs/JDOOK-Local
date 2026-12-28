@@ -1,0 +1,14 @@
+# 构建产物
+.gradle/
+build/
+app/build/
+*.log
+local.properties
+
+# IDE
+.idea/
+*.iml
+
+# Python
+__pycache__/
+*.pyc

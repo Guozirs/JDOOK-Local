@@ -1,0 +1,87 @@
+plugins {
+    id "com.android.application"
+    id "com.chaquo.python"
+}
+
+android {
+    namespace "com.jdook.local"
+    compileSdk 37
+
+    defaultConfig {
+        applicationId "com.jdook.local"
+        minSdk 26
+        targetSdk 36
+        versionCode 3
+        versionName "1.2.0"
+        ndk {
+            abiFilters "arm64-v8a"
+        }
+    }
+
+    signingConfigs {
+        release {
+            // 用本机已有的调试证书签名，release 包可以直接覆盖安装手机上的 debug 版（保留账号和缓存）。
+            def candidates = []
+            def sdkHome = System.getenv("ANDROID_SDK_HOME") ?: System.getenv("ANDROID_USER_HOME")
+            if (sdkHome) candidates << new File(sdkHome, ".android/debug.keystore")
+            candidates << new File(System.getProperty("user.home"), ".android/debug.keystore")
+            def store = candidates.find { it.exists() }
+            if (store != null) {
+                storeFile store
+                storePassword "android"
+                keyAlias "androiddebugkey"
+                keyPassword "android"
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (signingConfigs.release.storeFile != null) {
+                signingConfig signingConfigs.release
+            }
+        }
+        debug {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging true
+        }
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version = "3.13"
+        pip {
+            install "requests"
+            install "prettytable"
+        }
+    }
+}
+
+dependencies {
+    implementation "androidx.webkit:webkit:1.12.1"
+    implementation "androidx.core:core:1.13.1"
+    // libxposed API 102 (official artifacts from Maven Central)
+    compileOnly "io.github.libxposed:api:102.0.0"
+    implementation "io.github.libxposed:service:102.0.0"
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = "UTF-8"
+}

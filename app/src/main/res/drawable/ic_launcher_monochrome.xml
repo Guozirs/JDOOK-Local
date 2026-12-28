@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Themed icon silhouette: bean + sparkles -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="-20">
+        <path
+            android:pathData="M33,54 A22,17 0 0 1 77,54 A22,17 0 0 1 33,54 Z"
+            android:fillColor="#FFFFFFFF" />
+    </group>
+    <path
+        android:pathData="M76,59 Q77.2,63.8 82,65 Q77.2,66.2 76,71 Q74.8,66.2 70,65 Q74.8,63.8 76,59 Z"
+        android:fillColor="#FFFFFFFF" />
+    <path
+        android:pathData="M39,31.5 Q39.7,34.3 42.5,35 Q39.7,35.7 39,38.5 Q38.3,35.7 35.5,35 Q38.3,34.3 39,31.5 Z"
+        android:fillColor="#FFFFFFFF" />
+</vector>

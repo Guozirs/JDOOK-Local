@@ -1,0 +1,748 @@
+package com.jdook.local.xposed;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
+import android.webkit.CookieManager;
+
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import io.github.libxposed.api.XposedInterface;
+import io.github.libxposed.api.XposedModule;
+import io.github.libxposed.api.XposedModuleInterface;
+
+/**
+ * libxposed API 102 module (LSPosed / Vector).
+ *
+ * Loaded into the JD app process. Whenever the host app resumes an activity (or syncs a cookie
+ * into WebView) this reads the host's own pt_key / pt_pin cookie and hands it to the JDOOK app
+ * via an explicit broadcast, so JDOOK works with the existing JD login with zero setup.
+ *
+ * Whether syncing is allowed is controlled by the JDOOK app through RemotePreferences
+ * (group "jdook_cfg", key "auto_sync"); hooked processes can only read them.
+ */
+public class JdookModule extends XposedModule {
+    private static final String TAG = "[JDOOK] ";
+    private static final String TARGET_PKG = "com.jingdong.app.mall";
+    private static final String RECEIVER_PKG = "com.jdook.local";
+    private static final String RECEIVER_CLS = "com.jdook.local.CookieReceiver";
+    private static final String ACTION = "com.jdook.local.action.IMPORT_COOKIE";
+    private static final String CFG_GROUP = "jdook_cfg";
+    private static final String KEY_AUTO_SYNC = "auto_sync";
+
+    private static final String[] COOKIE_URLS = {
+            "https://home.m.jd.com/", "https://www.jd.com/", "https://m.jd.com/",
+            "https://plogin.m.jd.com/", "https://passport.jd.com/", "https://api.m.jd.com/"
+    };
+    private static final Pattern PT_KEY = Pattern.compile("(?:^|;\\s*)pt_key=([^;]+)");
+    private static final Pattern PT_PIN = Pattern.compile("(?:^|;\\s*)pt_pin=([^;]+)");
+    /** wg-sdk-token: jdd01 prefix, 100+ chars. Same family as x-api-eid-token. */
+    private static final Pattern WG_TOKEN = Pattern.compile("jdd01[A-Za-z0-9_\\-+/=%]{80,600}");
+
+    private volatile Context appContext;
+    private volatile Handler main;
+    private volatile String lastSynced = "";
+    private volatile String lastWg = "";
+    private volatile long lastCheckAt = 0L;
+    private volatile boolean cookieHookTried = false;
+    private volatile ClassLoader hostLoader;
+    private volatile boolean wgFetchRunning = false;
+    private volatile long lastWgFetchAt = 0L;
+    private boolean installed = false;
+
+    @Override
+    public void onModuleLoaded(XposedModuleInterface.ModuleLoadedParam param) {
+        try {
+            log(4, null, TAG + "loaded process=" + param.getProcessName()
+                    + " framework=" + getFrameworkName() + " " + getFrameworkVersion()
+                    + " api=" + getApiVersion());
+        } catch (Throwable ignored) {}
+    }
+
+    @Override
+    public void onPackageReady(XposedModuleInterface.PackageReadyParam param) {
+        String pkg = param.getPackageName();
+        if (!TARGET_PKG.equals(pkg)) return;
+        if (installed) return;
+        installed = true;
+        try {
+            hostLoader = param.getClassLoader();
+        } catch (Throwable ignored) {}
+        try {
+            main = new Handler(Looper.getMainLooper());
+
+            // 1) Grab the Application context as early as possible (SDK method, no hidden API).
+            try {
+                Class<?> cw = Class.forName("android.content.ContextWrapper");
+                Method attach = cw.getDeclaredMethod("attachBaseContext", Context.class);
+                hook(attach).intercept(new XposedInterface.Hooker() {
+                    @Override
+                    public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                        Object r = chain.proceed();
+                        try {
+                            Object self = chain.getThisObject();
+                            if (self instanceof android.app.Application) {
+                                Object arg = chain.getArg(0);
+                                Context c = (arg instanceof Context) ? (Context) arg : (Context) self;
+                                appContext = c.getApplicationContext() != null ? c.getApplicationContext() : c;
+                            }
+                        } catch (Throwable ignored) {}
+                        return r;
+                    }
+                });
+                log(4, null, TAG + "hooked ContextWrapper.attachBaseContext in " + pkg);
+            } catch (Throwable t) {
+                log(5, null, TAG + "attachBaseContext hook skipped: " + t);
+            }
+
+            // 2) Primary trigger: Activity.onResume (SDK method, catches every activity).
+            try {
+                Class<?> act = Class.forName("android.app.Activity");
+                Method onResume = act.getDeclaredMethod("onResume");
+                hook(onResume).intercept(new XposedInterface.Hooker() {
+                    @Override
+                    public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                        try {
+                            Object self = chain.getThisObject();
+                            if (self instanceof Activity) onActivityResumed((Activity) self);
+                        } catch (Throwable ignored) {}
+                        return chain.proceed();
+                    }
+                });
+                log(4, null, TAG + "hooked Activity.onResume in " + pkg);
+            } catch (Throwable t) {
+                log(5, null, TAG + "Activity.onResume hook skipped: " + t);
+            }
+
+            // 3) Fallback trigger: Instrumentation.callActivityOnResume (covers activities that
+            //    override onResume without calling super). Hidden API, so best effort only.
+            try {
+                Class<?> instr = Class.forName("android.app.Instrumentation");
+                Method resume = instr.getDeclaredMethod("callActivityOnResume", Activity.class);
+                hook(resume).intercept(new XposedInterface.Hooker() {
+                    @Override
+                    public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                        try {
+                            Object arg = chain.getArg(0);
+                            if (arg instanceof Activity) onActivityResumed((Activity) arg);
+                        } catch (Throwable ignored) {}
+                        return chain.proceed();
+                    }
+                });
+                log(4, null, TAG + "hooked Instrumentation.callActivityOnResume in " + pkg);
+            } catch (Throwable t) {
+                log(5, null, TAG + "Instrumentation hook skipped: " + t);
+            }
+        } catch (Throwable t) {
+            log(6, null, TAG + "hook failed in " + pkg, t);
+        }
+        try {
+            installTokenHooks();
+        } catch (Throwable t) {
+            log(5, null, TAG + "token hooks failed: " + t);
+        }
+        try {
+            installBiometricHooks();
+        } catch (Throwable t) {
+            log(5, null, TAG + "biometric hook failed: " + t);
+        }
+    }
+
+    // ----------------------------------------------------------------- wg-sdk-token capture
+    //
+    // wg-sdk-token is minted inside the JD app (native SDK) and travels in plain text on
+    // requests to api.m.jd.com: as a form field "wg-sdk-token" (also sent as "xReqSdkToken"
+    // from H5 page requests). It cannot be forged outside the app, so we sniff it off the
+    // JD app's own traffic and hand it to JDOOK the same way we hand over the cookie.
+
+    private Class<?> loadHostClass(String name) throws ClassNotFoundException {
+        ClassLoader cl = hostLoader;
+        if (cl != null) {
+            try {
+                return Class.forName(name, false, cl);
+            } catch (Throwable ignored) {}
+        }
+        return Class.forName(name);
+    }
+
+    private static boolean isWgKey(String name) {
+        if (name == null) return false;
+        String n = name.trim();
+        return n.equalsIgnoreCase("wg-sdk-token") || n.equalsIgnoreCase("xReqSdkToken")
+                || n.equalsIgnoreCase("wg-sdk-token".replace("-", "_")) || n.equalsIgnoreCase("wgSdkToken");
+    }
+
+    private void installTokenHooks() {
+        hookOkHttp();
+        hookWebView();
+        hookUriBuilder();
+        hookGenericSinks();
+    }
+
+    /**
+     * True source of wg-sdk-token: JD's own JR risk SDK. BiometricManager.getCacheTokenByBizId()
+     * mints/returns the "jdd01..." token that H5 hands out as sdkToken (which becomes the
+     * wg-sdk-token request field / xReqSdkToken header). Hook its result and also call it
+     * ourselves when a JD activity resumes, so one visit to the JD app is enough.
+     */
+    private void installBiometricHooks() {
+        try {
+            Class<?> bm = loadHostClass("com.jdjr.risk.biometric.core.BiometricManager");
+            Method getCache = bm.getMethod("getCacheTokenByBizId", Context.class, String.class, String.class);
+            hook(getCache).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object r = chain.proceed();
+                    try {
+                        if (r instanceof String) onWgCandidate((String) r);
+                    } catch (Throwable ignored) {}
+                    return r;
+                }
+            });
+            log(4, null, TAG + "hooked BiometricManager.getCacheTokenByBizId");
+        } catch (Throwable t) {
+            log(5, null, TAG + "BiometricManager.getCacheTokenByBizId hook skipped: " + t);
+        }
+    }
+
+    private void triggerWgFetch() {
+        final Context ctx = appContext;
+        if (ctx == null || hostLoader == null) return;
+        if (!lastWg.isEmpty()) return;
+        long now = System.currentTimeMillis();
+        if (wgFetchRunning || now - lastWgFetchAt < 10000L) return;
+        lastWgFetchAt = now;
+        wgFetchRunning = true;
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Class<?> bmCls = loadHostClass("com.jdjr.risk.biometric.core.BiometricManager");
+                    Method getInstance = bmCls.getMethod("getInstance");
+                    Method getCache = bmCls.getMethod("getCacheTokenByBizId",
+                            Context.class, String.class, String.class);
+                    Object inst = getInstance.invoke(null);
+                    log(4, null, TAG + "wg fetch via BiometricManager started");
+                    for (int i = 0; i < 8; i++) {
+                        try {
+                            Object r = getCache.invoke(inst, ctx, "jsDefault", "");
+                            if (r instanceof String) {
+                                String s = ((String) r).trim();
+                                if (s.startsWith("jdd01") && s.length() >= 100 && s.length() <= 600) {
+                                    onWgCandidate(s);
+                                    return;
+                                }
+                            }
+                        } catch (Throwable e) {
+                            if (i == 0) log(5, null, TAG + "wg fetch invoke error: " + e);
+                        }
+                        if (i < 7) {
+                            try { Thread.sleep(1500L); } catch (InterruptedException ie) { break; }
+                        }
+                        if (!lastWg.isEmpty()) return;
+                    }
+                    log(5, null, TAG + "wg fetch gave up: BiometricManager returned no token");
+                } catch (Throwable e) {
+                    log(5, null, TAG + "wg fetch unavailable: " + e);
+                } finally {
+                    wgFetchRunning = false;
+                }
+            }
+        }, "jdook-wg-fetch");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Same (name, value) filter used by every container hook below. */
+    private void checkPair(Object n, Object v) {
+        try {
+            if (n instanceof String && v instanceof String && isWgKey((String) n)) {
+                onWgCandidate((String) v);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /**
+     * Obfuscation-proof fallbacks. JD's real app renames or wraps its HTTP stack, so instead of
+     * guessing its client classes we watch the generic sinks a token has to pass through:
+     * JSON bodies, parameter maps, Bundles, SharedPreferences writes, JS injection.
+     */
+    private void hookGenericSinks() {
+        // org.json.JSONObject.put(String, Object) / putOpt(String, Object)
+        for (String mName : new String[]{"put", "putOpt"}) {
+            try {
+                Class<?> jo = loadHostClass("org.json.JSONObject");
+                Method m = jo.getMethod(mName, String.class, Object.class);
+                hook(m).intercept(new XposedInterface.Hooker() {
+                    @Override
+                    public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                        try {
+                            Object n = chain.getArg(0);
+                            Object v = chain.getArg(1);
+                            checkPair(n, v);
+                        } catch (Throwable ignored) {}
+                        return chain.proceed();
+                    }
+                });
+                log(4, null, TAG + "hooked org.json.JSONObject." + mName);
+            } catch (Throwable t) {
+                log(5, null, TAG + "JSONObject." + mName + " hook skipped: " + t);
+            }
+        }
+
+        // java.util.HashMap.put(Object, Object) — covers HashMap / LinkedHashMap parameter maps
+        try {
+            Class<?> hm = loadHostClass("java.util.HashMap");
+            Method put = hm.getMethod("put", Object.class, Object.class);
+            hook(put).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    try {
+                        checkPair(chain.getArg(0), chain.getArg(1));
+                    } catch (Throwable ignored) {}
+                    return chain.proceed();
+                }
+            });
+            log(4, null, TAG + "hooked java.util.HashMap.put");
+        } catch (Throwable t) {
+            log(5, null, TAG + "HashMap.put hook skipped: " + t);
+        }
+
+        // java.util.concurrent.ConcurrentHashMap.put(Object, Object)
+        try {
+            Class<?> chm = loadHostClass("java.util.concurrent.ConcurrentHashMap");
+            Method put = chm.getMethod("put", Object.class, Object.class);
+            hook(put).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    try {
+                        checkPair(chain.getArg(0), chain.getArg(1));
+                    } catch (Throwable ignored) {}
+                    return chain.proceed();
+                }
+            });
+            log(4, null, TAG + "hooked ConcurrentHashMap.put");
+        } catch (Throwable t) {
+            log(5, null, TAG + "ConcurrentHashMap.put hook skipped: " + t);
+        }
+
+        // android.os.Bundle.putString(String, String)
+        try {
+            Class<?> b = loadHostClass("android.os.Bundle");
+            Method put = b.getMethod("putString", String.class, String.class);
+            hook(put).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    try {
+                        checkPair(chain.getArg(0), chain.getArg(1));
+                    } catch (Throwable ignored) {}
+                    return chain.proceed();
+                }
+            });
+            log(4, null, TAG + "hooked Bundle.putString");
+        } catch (Throwable t) {
+            log(5, null, TAG + "Bundle.putString hook skipped: " + t);
+        }
+
+        // SharedPreferences storage (cached tokens / sdk state)
+        for (String impl : new String[]{
+                "android.app.SharedPreferencesImpl$EditorImpl",
+                "android.content.SharedPreferencesImpl$EditorImpl"}) {
+            try {
+                Class<?> sp = loadHostClass(impl);
+                Method put = sp.getMethod("putString", String.class, String.class);
+                hook(put).intercept(new XposedInterface.Hooker() {
+                    @Override
+                    public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                        try {
+                            checkPair(chain.getArg(0), chain.getArg(1));
+                        } catch (Throwable ignored) {}
+                        return chain.proceed();
+                    }
+                });
+                log(4, null, TAG + "hooked " + impl + ".putString");
+                break;
+            } catch (Throwable t) {
+                log(5, null, TAG + impl + " hook skipped: " + t);
+            }
+        }
+    }
+
+    private void hookOkHttp() {
+        // 1) okhttp3.FormBody$Builder.add(name, value) — the plainest place to see the field.
+        try {
+            Class<?> fb = loadHostClass("okhttp3.FormBody$Builder");
+            Method add = fb.getMethod("add", String.class, String.class);
+            hook(add).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    try {
+                        Object n = chain.getArg(0);
+                        Object v = chain.getArg(1);
+                        if (n instanceof String && v instanceof String && isWgKey((String) n)) {
+                            onWgCandidate((String) v);
+                        }
+                    } catch (Throwable ignored) {}
+                    return chain.proceed();
+                }
+            });
+            log(4, null, TAG + "hooked okhttp3.FormBody$Builder.add");
+        } catch (Throwable t) {
+            log(5, null, TAG + "okhttp FormBody hook skipped: " + t);
+        }
+
+        // 2) okhttp3.Request$Builder.addHeader / header(name, value)
+        for (String methodName : new String[]{"addHeader", "header"}) {
+            try {
+                Class<?> rb = loadHostClass("okhttp3.Request$Builder");
+                Method m = rb.getMethod(methodName, String.class, String.class);
+                hook(m).intercept(new XposedInterface.Hooker() {
+                    @Override
+                    public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                        try {
+                            Object n = chain.getArg(0);
+                            Object v = chain.getArg(1);
+                            if (n instanceof String && v instanceof String && isWgKey((String) n)) {
+                                onWgCandidate((String) v);
+                            }
+                        } catch (Throwable ignored) {}
+                        return chain.proceed();
+                    }
+                });
+                log(4, null, TAG + "hooked okhttp3.Request$Builder." + methodName);
+            } catch (Throwable t) {
+                log(5, null, TAG + "okhttp Request$Builder." + methodName + " hook skipped: " + t);
+            }
+        }
+
+        // 3) okhttp3.Headers$Builder.add(name, value)
+        try {
+            Class<?> hb = loadHostClass("okhttp3.Headers$Builder");
+            Method add = hb.getMethod("add", String.class, String.class);
+            hook(add).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    try {
+                        Object n = chain.getArg(0);
+                        Object v = chain.getArg(1);
+                        if (n instanceof String && v instanceof String && isWgKey((String) n)) {
+                            onWgCandidate((String) v);
+                        }
+                    } catch (Throwable ignored) {}
+                    return chain.proceed();
+                }
+            });
+            log(4, null, TAG + "hooked okhttp3.Headers$Builder.add");
+        } catch (Throwable t) {
+            log(5, null, TAG + "okhttp Headers$Builder hook skipped: " + t);
+        }
+
+        // 4) Last resort for other body encodings: inspect the Request on RealInterceptorChain.
+        try {
+            final Class<?> ric = loadHostClass("okhttp3.internal.http.RealInterceptorChain");
+            final Class<?> reqCls = loadHostClass("okhttp3.Request");
+            Method proceed = null;
+            for (Method m : ric.getDeclaredMethods()) {
+                Class<?>[] ps = m.getParameterTypes();
+                if ("proceed".equals(m.getName()) && ps.length == 1 && ps[0] == reqCls) {
+                    proceed = m;
+                    break;
+                }
+            }
+            if (proceed != null) {
+                hook(proceed).intercept(new XposedInterface.Hooker() {
+                    @Override
+                    public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                        try {
+                            inspectOkHttpRequest(chain.getArg(0));
+                        } catch (Throwable ignored) {}
+                        return chain.proceed();
+                    }
+                });
+                log(4, null, TAG + "hooked okhttp RealInterceptorChain.proceed");
+            } else {
+                log(5, null, TAG + "RealInterceptorChain.proceed(Request) not found");
+            }
+        } catch (Throwable t) {
+            log(5, null, TAG + "okhttp chain hook skipped: " + t);
+        }
+    }
+
+    private void inspectOkHttpRequest(Object request) {
+        if (request == null) return;
+        try {
+            Class<?> rc = request.getClass();
+            Object url = rc.getMethod("url").invoke(request);
+            String u = String.valueOf(url);
+            if (u == null || !(u.contains("jd.com") || u.contains("jingdong"))) return;
+            try {
+                Object headers = rc.getMethod("headers").invoke(request);
+                if (headers != null) scanTextForWg(String.valueOf(headers));
+            } catch (Throwable ignored) {}
+            Object body = rc.getMethod("body").invoke(request);
+            if (body == null) return;
+            if (body.getClass().getName().endsWith("FormBody")) {
+                scanTextForWg(String.valueOf(body));
+                return;
+            }
+            try {
+                Class<?> bufCls = loadHostClass("okio.Buffer");
+                Class<?> sinkCls = loadHostClass("okio.BufferedSink");
+                Object buf = bufCls.getDeclaredConstructor().newInstance();
+                Method writeTo = body.getClass().getMethod("writeTo", sinkCls);
+                writeTo.invoke(body, buf);
+                Object text = bufCls.getMethod("readUtf8").invoke(buf);
+                if (text instanceof String) scanTextForWg((String) text);
+            } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {}
+    }
+
+    private void hookWebView() {
+        try {
+            Class<?> wv = loadHostClass("android.webkit.WebView");
+            Method loadUrl = wv.getMethod("loadUrl", String.class);
+            hook(loadUrl).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    try {
+                        Object u = chain.getArg(0);
+                        if (u instanceof String) scanTextForWg((String) u);
+                    } catch (Throwable ignored) {}
+                    return chain.proceed();
+                }
+            });
+            log(4, null, TAG + "hooked WebView.loadUrl");
+        } catch (Throwable t) {
+            log(5, null, TAG + "WebView.loadUrl hook skipped: " + t);
+        }
+        try {
+            Class<?> wv = loadHostClass("android.webkit.WebView");
+            Method postUrl = wv.getMethod("postUrl", String.class, byte[].class);
+            hook(postUrl).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    try {
+                        Object u = chain.getArg(0);
+                        if (u instanceof String) scanTextForWg((String) u);
+                        Object d = chain.getArg(1);
+                        if (d instanceof byte[]) {
+                            scanTextForWg(new String((byte[]) d, StandardCharsets.UTF_8));
+                        }
+                    } catch (Throwable ignored) {}
+                    return chain.proceed();
+                }
+            });
+            log(4, null, TAG + "hooked WebView.postUrl");
+        } catch (Throwable t) {
+            log(5, null, TAG + "WebView.postUrl hook skipped: " + t);
+        }
+        try {
+            Class<?> wv = loadHostClass("android.webkit.WebView");
+            Method eval = wv.getMethod("evaluateJavascript", String.class,
+                    Class.forName("android.webkit.ValueCallback"));
+            hook(eval).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    try {
+                        Object s = chain.getArg(0);
+                        if (s instanceof String) scanTextForWg((String) s);
+                    } catch (Throwable ignored) {}
+                    return chain.proceed();
+                }
+            });
+            log(4, null, TAG + "hooked WebView.evaluateJavascript");
+        } catch (Throwable t) {
+            log(5, null, TAG + "WebView.evaluateJavascript hook skipped: " + t);
+        }
+    }
+
+    private void hookUriBuilder() {
+        try {
+            Class<?> ub = loadHostClass("android.net.Uri$Builder");
+            Method append = ub.getMethod("appendQueryParameter", String.class, String.class);
+            hook(append).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    try {
+                        Object n = chain.getArg(0);
+                        Object v = chain.getArg(1);
+                        if (n instanceof String && v instanceof String && isWgKey((String) n)) {
+                            onWgCandidate((String) v);
+                        }
+                    } catch (Throwable ignored) {}
+                    return chain.proceed();
+                }
+            });
+            log(4, null, TAG + "hooked Uri$Builder.appendQueryParameter");
+        } catch (Throwable t) {
+            log(5, null, TAG + "Uri$Builder hook skipped: " + t);
+        }
+    }
+
+    private void scanTextForWg(String text) {
+        if (text == null || text.length() < 100 || !text.contains("jdd01")) return;
+        try {
+            Matcher m = WG_TOKEN.matcher(text);
+            while (m.find()) {
+                String v = m.group();
+                if (v.length() >= 100 && v.length() <= 600) {
+                    onWgCandidate(v);
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void onWgCandidate(String value) {
+        if (value == null) return;
+        String v = value.trim();
+        int len = v.length();
+        if (len < 100 || len > 600 || !v.startsWith("jdd01")) return;
+        if (v.equals(lastWg)) return;
+        lastWg = v;
+        try {
+            log(4, null, TAG + "captured wg-sdk-token len=" + len);
+        } catch (Throwable ignored) {}
+        final Handler h = main;
+        if (h != null) {
+            h.post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        checkAndSync();
+                    } catch (Throwable ignored) {}
+                }
+            });
+        }
+    }
+
+    private void onActivityResumed(Activity activity) {
+        try {
+            Context ctx = activity.getApplicationContext();
+            if (ctx == null) ctx = activity;
+            appContext = ctx;
+            installCookieHookOnce();
+            long now = System.currentTimeMillis();
+            if (now - lastCheckAt < 1500L) return;
+            lastCheckAt = now;
+            checkAndSync();
+            triggerWgFetch();
+        } catch (Throwable t) {
+            try {
+                log(5, null, TAG + "resume check failed: " + t);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    /** Best effort: catch the moment the host writes pt_key into its WebView cookie jar. */
+    private void installCookieHookOnce() {
+        if (cookieHookTried) return;
+        cookieHookTried = true;
+        try {
+            final CookieManager cm = CookieManager.getInstance();
+            if (cm == null) return;
+            Method setCookie = cm.getClass().getMethod("setCookie", String.class, String.class);
+            hook(setCookie).intercept(new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    String value = null;
+                    try {
+                        Object v = chain.getArg(1);
+                        if (v instanceof String) value = (String) v;
+                    } catch (Throwable ignored) {}
+                    Object result = chain.proceed();
+                    if (value != null && value.contains("pt_key=")) {
+                        final Handler h = main;
+                        if (h != null) {
+                            h.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    try {
+                                        checkAndSync();
+                                    } catch (Throwable ignored) {}
+                                }
+                            });
+                        }
+                    }
+                    return result;
+                }
+            });
+            log(4, null, TAG + "cookie hook on " + cm.getClass().getName());
+        } catch (Throwable t) {
+            try {
+                log(5, null, TAG + "cookie hook skipped: " + t);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private boolean autoSyncEnabled() {
+        try {
+            SharedPreferences prefs = getRemotePreferences(CFG_GROUP);
+            if (prefs != null) return prefs.getBoolean(KEY_AUTO_SYNC, true);
+        } catch (Throwable ignored) {}
+        return true;
+    }
+
+    private void checkAndSync() {
+        Context ctx = appContext;
+        if (ctx == null) return;
+        if (!autoSyncEnabled()) return;
+        CookieManager cm = CookieManager.getInstance();
+        if (cm == null) return;
+        String key = null;
+        String pin = null;
+        for (String url : COOKIE_URLS) {
+            String raw;
+            try {
+                raw = cm.getCookie(url);
+            } catch (Throwable t) {
+                continue;
+            }
+            if (raw == null || raw.isEmpty()) continue;
+            String k = find(PT_KEY, raw);
+            String p = find(PT_PIN, raw);
+            if (k != null && p != null) {
+                key = k;
+                pin = p;
+                break;
+            }
+        }
+        if (key == null || pin == null) return;
+        String wg = lastWg;
+        String sig = pin + "|" + key + (wg.isEmpty() ? "" : "|" + wg);
+        if (sig.equals(lastSynced)) return;
+        String cookie = "pt_key=" + key + "; pt_pin=" + pin + ";";
+        Intent i = new Intent(ACTION);
+        i.setClassName(RECEIVER_PKG, RECEIVER_CLS);
+        i.putExtra("cookie", cookie);
+        i.putExtra("pt_key", key);
+        i.putExtra("pt_pin", pin);
+        if (!wg.isEmpty()) i.putExtra("wg_token", wg);
+        i.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
+        try {
+            ctx.sendBroadcast(i);
+            lastSynced = sig;
+            log(4, null, TAG + "synced cookie for " + pin
+                    + (wg.isEmpty() ? "" : " (with wg-sdk-token len=" + wg.length() + ")"));
+        } catch (Throwable t) {
+            try {
+                log(6, null, TAG + "send broadcast failed", t);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static String find(Pattern p, String text) {
+        Matcher m = p.matcher(text);
+        if (m.find()) {
+            String v = m.group(1);
+            if (v != null) return v.trim();
+        }
+        return null;
+    }
+}

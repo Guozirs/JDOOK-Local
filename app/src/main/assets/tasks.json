@@ -1,0 +1,356 @@
+[
+ {
+  "file": "jd_aizb.py",
+  "name": "AI装备",
+  "ver": "20261119",
+  "group": "bean"
+ },
+ {
+  "file": "jd_beans_7days_new.py",
+  "name": "豆子7天统计",
+  "ver": "20261209",
+  "group": "stats"
+ },
+ {
+  "file": "jd_byzl.py",
+  "name": "捕鱼助力",
+  "ver": "20261202",
+  "group": "bean"
+ },
+ {
+  "file": "jd_cjmx.py",
+  "name": "超级明星",
+  "ver": "20261211",
+  "group": "bean"
+ },
+ {
+  "file": "jd_cjyhl.py",
+  "name": "抽奖赢好礼",
+  "ver": "20261115",
+  "group": "bean"
+ },
+ {
+  "file": "jd_cply.py",
+  "name": "测评乐园",
+  "ver": "20261124",
+  "group": "bean"
+ },
+ {
+  "file": "jd_fzms.py",
+  "name": "服装美饰",
+  "ver": "20261213",
+  "group": "bean"
+ },
+ {
+  "file": "jd_gjbt.py",
+  "name": "国家补贴",
+  "ver": "20261203",
+  "group": "bean"
+ },
+ {
+  "file": "jd_hdyx.py",
+  "name": "互动游戏",
+  "ver": "20261115",
+  "group": "bean"
+ },
+ {
+  "file": "jd_hlxyj.py",
+  "name": "好礼许愿机",
+  "ver": "20261127",
+  "group": "bean"
+ },
+ {
+  "file": "jd_hxj.py",
+  "name": "滑雪季",
+  "ver": "20261221",
+  "group": "bean"
+ },
+ {
+  "file": "jd_jdfw.py",
+  "name": "京东服务",
+  "ver": "20261115",
+  "group": "bean"
+ },
+ {
+  "file": "jd_jdjx.py",
+  "name": "京东惊喜",
+  "ver": "20261216",
+  "group": "bean"
+ },
+ {
+  "file": "jd_jdms.py",
+  "name": "京东秒杀",
+  "ver": "20261209",
+  "group": "bean"
+ },
+ {
+  "file": "jd_jdpm.py",
+  "name": "京豆拍卖",
+  "ver": "20261204",
+  "group": "bean"
+ },
+ {
+  "file": "jd_jdtj.py",
+  "name": "京东特价",
+  "ver": "20261203",
+  "group": "bean"
+ },
+ {
+  "file": "jd_jdtjnc.py",
+  "name": "京东特价农场",
+  "ver": "20261226",
+  "group": "bean"
+ },
+ {
+  "file": "jd_jdts.py",
+  "name": "京东图书",
+  "ver": "20261202",
+  "group": "bean"
+ },
+ {
+  "file": "jd_jdxy.py",
+  "name": "京东校园",
+  "ver": "20261117",
+  "group": "bean"
+ },
+ {
+  "file": "jd_jdzjb.py",
+  "name": "家电赚金币",
+  "ver": "20261202",
+  "group": "bean"
+ },
+ {
+  "file": "jd_jjg.py",
+  "name": "家居馆",
+  "ver": "20261119",
+  "group": "bean"
+ },
+ {
+  "file": "jd_joyyj.py",
+  "name": "JOY游记",
+  "ver": "20261128",
+  "group": "bean"
+ },
+ {
+  "file": "jd_jrby.py",
+  "name": "京融捕鱼",
+  "ver": "20261222",
+  "group": "bean"
+ },
+ {
+  "file": "jd_jrdl.py",
+  "name": "金融集电量",
+  "ver": "20261223",
+  "group": "bean"
+ },
+ {
+  "file": "jd_jrld.py",
+  "name": "金融领豆",
+  "ver": "20261115",
+  "group": "bean"
+ },
+ {
+  "file": "jd_jrzd.py",
+  "name": "金融赚京豆",
+  "ver": "20261115",
+  "group": "bean"
+ },
+ {
+  "file": "jd_jyzs.py",
+  "name": "交易指数",
+  "ver": "20261115",
+  "group": "bean"
+ },
+ {
+  "file": "jd_kbmy.py",
+  "name": "看病买药",
+  "ver": "20261115",
+  "group": "bean"
+ },
+ {
+  "file": "jd_kdxg.py",
+  "name": "快递小哥",
+  "ver": "20261120",
+  "group": "bean"
+ },
+ {
+  "file": "jd_lgjsh.py",
+  "name": "流感季守护",
+  "ver": "20261202",
+  "group": "bean"
+ },
+ {
+  "file": "jd_lqzx.py",
+  "name": "领券中心",
+  "ver": "20261223",
+  "group": "bean"
+ },
+ {
+  "file": "jd_lsxd.py",
+  "name": "零散小豆",
+  "ver": "20261207",
+  "group": "bean"
+ },
+ {
+  "file": "jd_lxp.py",
+  "name": "礼享派抽奖",
+  "ver": "20261119",
+  "group": "bean"
+ },
+ {
+  "file": "jd_mobileFarm.py",
+  "name": "东东农场",
+  "ver": "20261226",
+  "group": "bean"
+ },
+ {
+  "file": "jd_nczp.py",
+  "name": "东东农场转盘",
+  "ver": "20261115",
+  "group": "bean"
+ },
+ {
+  "file": "jd_nygf.py",
+  "name": "能源工坊",
+  "ver": "20261203",
+  "group": "bean"
+ },
+ {
+  "file": "jd_pingjia.py",
+  "name": "自动评价",
+  "ver": "20261208",
+  "group": "bean"
+ },
+ {
+  "file": "jd_ppes.py",
+  "name": "拍拍二手自营",
+  "ver": "20261203",
+  "group": "bean"
+ },
+ {
+  "file": "jd_qqg.py",
+  "name": "全球购",
+  "ver": "20261202",
+  "group": "bean"
+ },
+ {
+  "file": "jd_qyzxld.py",
+  "name": "权益中心领豆",
+  "ver": "20261207",
+  "group": "bean"
+ },
+ {
+  "file": "jd_qzqd.py",
+  "name": "圈子签到",
+  "ver": "20261115",
+  "group": "bean"
+ },
+ {
+  "file": "jd_rankVote.py",
+  "name": "排行榜做任务",
+  "ver": "20261223",
+  "group": "bean"
+ },
+ {
+  "file": "jd_shdt.py",
+  "name": "守护豆田",
+  "ver": "20261113",
+  "group": "bean"
+ },
+ {
+  "file": "jd_sjg.py",
+  "name": "手机馆",
+  "ver": "20261206",
+  "group": "bean"
+ },
+ {
+  "file": "jd_sjq.py",
+  "name": "手机圈",
+  "ver": "20261115",
+  "group": "bean"
+ },
+ {
+  "file": "jd_sssp.py",
+  "name": "刷视频",
+  "ver": "20261224",
+  "group": "bean"
+ },
+ {
+  "file": "jd_sytj.py",
+  "name": "收益统计",
+  "ver": "20261130",
+  "group": "stats"
+ },
+ {
+  "file": "jd_ttgjd.py",
+  "name": "天天挂京豆",
+  "ver": "20261202",
+  "group": "bean"
+ },
+ {
+  "file": "jd_ttljx.py",
+  "name": "天天领惊喜",
+  "ver": "20261223",
+  "group": "bean"
+ },
+ {
+  "file": "jd_ttshy.py",
+  "name": "天天试好运",
+  "ver": "20261223",
+  "group": "bean"
+ },
+ {
+  "file": "jd_wmjq.py",
+  "name": "外卖抢金券",
+  "ver": "20261115",
+  "group": "bean"
+ },
+ {
+  "file": "jd_wyqdzx.py",
+  "name": "网页签到中心",
+  "ver": "20261115",
+  "group": "bean"
+ },
+ {
+  "file": "jd_xqmh.py",
+  "name": "新奇盲盒",
+  "ver": "20261202",
+  "group": "bean"
+ },
+ {
+  "file": "jd_xszq.py",
+  "name": "小说赚钱",
+  "ver": "20261224",
+  "group": "bean"
+ },
+ {
+  "file": "jd_yhfg.py",
+  "name": "月黑风高",
+  "ver": "20261120",
+  "group": "bean"
+ },
+ {
+  "file": "jd_yjwc.py",
+  "name": "一键完成",
+  "ver": "20261224",
+  "group": "oneclick"
+ },
+ {
+  "file": "jd_zddd.py",
+  "name": "种豆得豆",
+  "ver": "20261202",
+  "group": "bean"
+ },
+ {
+  "file": "jd_zhf.py",
+  "name": "赚话费",
+  "ver": "20261115",
+  "group": "bean"
+ },
+ {
+  "file": "jd_zjd.py",
+  "name": "砸金蛋",
+  "ver": "20261115",
+  "group": "bean"
+ }
+]

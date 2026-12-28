@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Golden bean, tilted for a livelier look -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="-20">
+
+        <!-- drop shadow -->
+        <group android:translateY="1.6">
+            <path
+                android:pathData="M33,54 A22,17 0 0 1 77,54 A22,17 0 0 1 33,54 Z"
+                android:fillColor="#FF7A0C14"
+                android:fillAlpha="0.38" />
+        </group>
+
+        <!-- bean body -->
+        <path android:pathData="M33,54 A22,17 0 0 1 77,54 A22,17 0 0 1 33,54 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:startX="36"
+                    android:startY="38"
+                    android:endX="74"
+                    android:endY="70"
+                    android:type="linear">
+                    <item android:offset="0.0" android:color="#FFFFF0B8" />
+                    <item android:offset="0.45" android:color="#FFFBC64A" />
+                    <item android:offset="1.0" android:color="#FFE89212" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- glossy highlight -->
+        <path
+            android:pathData="M39,50 C41,44 46,40.5 52,40 C47,42.5 44,46 42.5,51 C41.5,52 38.8,51.4 39,50 Z"
+            android:fillColor="#FFFFFBE6"
+            android:fillAlpha="0.92" />
+
+        <!-- soybean hilum (little seam) -->
+        <path
+            android:pathData="M59,60.5 C63,62.6 68,62.4 72,59.2"
+            android:fillColor="#00000000"
+            android:strokeColor="#FFB9700A"
+            android:strokeWidth="2.6"
+            android:strokeLineCap="round"
+            android:strokeAlpha="0.85" />
+    </group>
+
+    <!-- Sparkles: earning / automation -->
+    <path
+        android:pathData="M76,59 Q77.2,63.8 82,65 Q77.2,66.2 76,71 Q74.8,66.2 70,65 Q74.8,63.8 76,59 Z"
+        android:fillColor="#FFFFF6DA"
+        android:fillAlpha="0.96" />
+    <path
+        android:pathData="M39,31.5 Q39.7,34.3 42.5,35 Q39.7,35.7 39,38.5 Q38.3,35.7 35.5,35 Q38.3,34.3 39,31.5 Z"
+        android:fillColor="#FFFFF6DA"
+        android:fillAlpha="0.9" />
+</vector>
