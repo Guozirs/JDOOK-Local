@@ -20,6 +20,8 @@ _DEVICE: Dict[str, Any] = {}
 _STOP = threading.Event()
 _STOP_WATCH = None  # type: Optional[threading.Thread]
 _TLS = threading.local()
+_REAL_ENVIRON = os.environ
+_ENV_PROXY = None  # type: Optional["_ThreadEnv"]
 
 APP_VERSION = "16.1.50"
 APP_BUILD = "171135"
@@ -678,6 +680,128 @@ def _threads_count(value: Any) -> int:
     return max(1, min(9, n))
 
 
+class _ThreadEnv:
+    """按线程隔离 JD_COOKIE 的 os.environ 代理，其余环境变量全部转发真实环境。
+
+    单任务并发所有账号时，每个账号线程在 _TLS.env 里只放自己的 JD_COOKIE，
+    脚本里的 os.environ.get("JD_COOKIE") / ready_accounts() 就只会看到当前线程的账号。
+    """
+
+    def __init__(self, real):
+        self._real = real
+
+    def _local(self):
+        env = getattr(_TLS, "env", None)
+        return env if isinstance(env, dict) else None
+
+    def __getitem__(self, key):
+        env = self._local()
+        if env is not None and key in env:
+            return env[key]
+        return self._real[key]
+
+    def __setitem__(self, key, value):
+        env = self._local()
+        if env is not None and key in env:
+            env[key] = value
+            return
+        self._real[key] = value
+
+    def __delitem__(self, key):
+        env = self._local()
+        if env is not None and key in env:
+            del env[key]
+            return
+        del self._real[key]
+
+    def __contains__(self, key):
+        env = self._local()
+        if env is not None and key in env:
+            return True
+        return key in self._real
+
+    def get(self, key, default=None):
+        env = self._local()
+        if env is not None and key in env:
+            return env[key]
+        return self._real.get(key, default)
+
+    def pop(self, key, *args):
+        env = self._local()
+        if env is not None and key in env:
+            return env.pop(key)
+        return self._real.pop(key, *args)
+
+    def setdefault(self, key, default=None):
+        env = self._local()
+        if env is not None and key in env:
+            return env[key]
+        return self._real.setdefault(key, default)
+
+    def update(self, *args, **kwargs):
+        for key, value in dict(*args, **kwargs).items():
+            self[key] = value
+
+    def __iter__(self):
+        keys = list(self._real.keys())
+        env = self._local()
+        if env:
+            for key in env.keys():
+                if key not in keys:
+                    keys.append(key)
+        return iter(keys)
+
+    def __len__(self):
+        count = len(self._real)
+        env = self._local()
+        if env:
+            for key in env.keys():
+                if key not in self._real:
+                    count += 1
+        return count
+
+    def keys(self):
+        return list(iter(self))
+
+    def items(self):
+        return [(key, self[key]) for key in self]
+
+    def values(self):
+        return [self[key] for key in self]
+
+    def copy(self):
+        data = dict(self._real)
+        env = self._local()
+        if env:
+            data.update(env)
+        return data
+
+    def __repr__(self):
+        return repr(self.copy())
+
+
+def _install_thread_env() -> None:
+    global _ENV_PROXY
+    if isinstance(os.environ, _ThreadEnv):
+        return
+    if _ENV_PROXY is None:
+        _ENV_PROXY = _ThreadEnv(os.environ)
+    os.environ = _ENV_PROXY
+
+
+def _account_cookies() -> List[Tuple[str, str]]:
+    """按启用账号拆出一条条独立的 JD_COOKIE，供单任务并发所有账号使用。"""
+    out: List[Tuple[str, str]] = []
+    for item in _load_accounts():
+        if not item.get("enabled", True):
+            continue
+        pin = str(item.get("pin") or "")
+        key = str(item.get("pt_key") or "")
+        if pin and key:
+            out.append((pin, "pt_key=%s;pt_pin=%s;" % (key, pin)))
+    return out
+
+
 class _MuxTap(io.TextIOBase):
     """并发执行时把各线程的 print 转发到该线程自己的行缓冲。"""
 
@@ -903,7 +1027,139 @@ def _run_concurrent(files: List[str], cb, workers: int) -> str:
     }, ensure_ascii=False)
 
 
-def run_tasks(files_json: str, cb, threads: Any = 1) -> str:
+def _run_single_task_accounts(fname: str, cb, accounts: List[Tuple[str, str]]) -> str:
+    """单个任务 + 并发所有账号：每个账号一个线程、一个独立的 JD_COOKIE，同时执行同一个脚本。"""
+    base = os.path.basename(fname)
+    path = os.path.join(_SCRIPT_DIR, base)
+    name = _task_name(base)
+    total = len(accounts)
+    old_out, old_err = sys.stdout, sys.stderr
+    mux = _MuxTap(_LineTap(cb))
+    summary_map: Dict[int, Dict[str, str]] = {}
+    lock = threading.Lock()
+    state = {"stopped": False}
+    try:
+        sys.stdout = mux
+        sys.stderr = mux
+        _install_thread_env()
+        print("========== 开始执行 %s：并发 %d 个账号 ==========" % (name, total))
+        _refresh_accounts_before_run(cb)
+        try:
+            import jdlocal
+            jdlocal.purge_state()
+        except Exception:
+            pass
+        _install_account_shim()
+        try:
+            cb.onTaskStart(base, name)
+        except Exception:
+            pass
+
+        def worker(index: int, pin: str, cookie: str):
+            if _STOP.is_set():
+                with lock:
+                    state["stopped"] = True
+                return
+            tap = _LineTap(cb, tag="%s·%s" % (name, pin))
+            _TLS.tap = tap
+            _TLS.script_path = path
+            _TLS.env = {"JD_COOKIE": cookie}
+            try:
+                cb.onLine("")
+                cb.onLine("========== [%d/%d] %s · %s ==========" % (index, total, name, pin))
+            except Exception:
+                pass
+            status, detail = "ok", ""
+            try:
+                try:
+                    _exec_script(path)
+                finally:
+                    stop_raised = False
+                    try:
+                        tap.flush()
+                    except _StopRun:
+                        stop_raised = True
+                    _TLS.tap = None
+                    _TLS.script_path = ""
+                    _TLS.env = None
+                    if stop_raised:
+                        raise _StopRun()
+            except _StopRun:
+                status, detail = "stopped", "已停止"
+                state["stopped"] = True
+            except SystemExit as exc:
+                code = exc.code
+                if code is None or code == 0:
+                    status, detail = "ok", ""
+                else:
+                    status, detail = "fail", "退出码 %s" % code
+            except BaseException as exc:
+                status = "fail"
+                detail = "%s: %s" % (type(exc).__name__, exc)
+                try:
+                    tb = traceback.format_exc()
+                    for line in tb.strip().splitlines()[-6:]:
+                        cb.onLine("[%s·%s] %s" % (name, pin, line[:400]))
+                except Exception:
+                    pass
+            finally:
+                _TLS.tap = None
+                _TLS.script_path = ""
+                _TLS.env = None
+            try:
+                cb.onLine("---------- %s · %s：%s%s ----------" % (
+                    name, pin,
+                    {"ok": "完成", "fail": "失败", "stopped": "已停止", "skip": "跳过"}.get(status, status),
+                    ("（%s）" % detail) if detail else ""))
+            except Exception:
+                pass
+            with lock:
+                summary_map[index] = {"file": base, "name": "%s · %s" % (name, pin), "status": status, "detail": detail}
+
+        threads = []
+        for index, (pin, cookie) in enumerate(accounts, 1):
+            t = threading.Thread(target=worker, args=(index, pin, cookie), name="jdook-acct-%d" % index)
+            t.daemon = True
+            threads.append(t)
+            t.start()
+        for t in threads:
+            t.join()
+        if state["stopped"] or _STOP.is_set():
+            state["stopped"] = True
+        summary = [summary_map[i] for i in sorted(summary_map)]
+        ok_count = sum(1 for x in summary if x["status"] == "ok")
+        fail_count = sum(1 for x in summary if x["status"] == "fail")
+        try:
+            cb.onLine("========== %s：已停止 ==========" % name if state["stopped"]
+                      else "========== %s：全部账号结束（成功 %d / 失败 %d） ==========" % (name, ok_count, fail_count))
+        except Exception:
+            pass
+        try:
+            cb.onTaskEnd(base, "stopped" if state["stopped"] else ("ok" if fail_count == 0 else "fail"), "")
+        except Exception:
+            pass
+    finally:
+        try:
+            mux.flush()
+        except BaseException:
+            pass
+        sys.stdout, sys.stderr = old_out, old_err
+        _TLS.env = None
+        try:
+            import jdlocal
+            jdlocal.purge_state()
+        except Exception:
+            pass
+    return json.dumps({
+        "ok": True,
+        "done": sum(1 for x in summary_map.values() if x["status"] == "ok"),
+        "failed": sum(1 for x in summary_map.values() if x["status"] == "fail"),
+        "stopped": bool(state["stopped"]),
+        "tasks": [summary_map[i] for i in sorted(summary_map)],
+    }, ensure_ascii=False)
+
+
+def run_tasks(files_json: str, cb, threads: Any = 1, concurrent_accounts: Any = False) -> str:
     global _STOP_WATCH
     _STOP.clear()
     try:
@@ -926,6 +1182,12 @@ def run_tasks(files_json: str, cb, threads: Any = 1) -> str:
     workers = _threads_count(threads)
     if workers > 1 and len(files) > 1:
         return _run_concurrent(files, cb, workers)
+    if bool(concurrent_accounts) and len(files) == 1:
+        base = os.path.basename(files[0])
+        path = os.path.join(_SCRIPT_DIR, base)
+        accounts = _account_cookies()
+        if base == files[0] and os.path.isfile(path) and len(accounts) > 1:
+            return _run_single_task_accounts(files[0], cb, accounts)
 
     old_out, old_err = sys.stdout, sys.stderr
     tap = _LineTap(cb)

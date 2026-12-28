@@ -77,6 +77,8 @@ public class MainActivity extends Activity {
     private Button oneClickBtn;
     private TextView threadsLabel;
     private SeekBar threadsBar;
+    private CheckBox concurrentAccountsBox;
+    private boolean concurrentAccounts = true;
     private Button stopBtn;
     private TextView progressView;
 
@@ -111,6 +113,7 @@ public class MainActivity extends Activity {
         prefs = getSharedPreferences("jdook", MODE_PRIVATE);
         logAutoScroll = prefs.getBoolean("log_auto_scroll", true);
         earningsPin = prefs.getString("earnings_pin", "");
+        concurrentAccounts = prefs.getBoolean("concurrent_accounts", true);
         XposedManager.init(this);
         WebEngine.init(this);
         buildUi();
@@ -334,6 +337,18 @@ public class MainActivity extends Activity {
         threadRow.addView(threadsBar, tbp);
         tasksPanel.addView(threadRow);
 
+        concurrentAccountsBox = new CheckBox(this);
+        concurrentAccountsBox.setText("单任务时并发所有账号（每个账号一个线程）");
+        concurrentAccountsBox.setTextSize(13);
+        concurrentAccountsBox.setTextColor(TEXT);
+        concurrentAccountsBox.setPadding(0, dp(2), 0, 0);
+        concurrentAccountsBox.setChecked(concurrentAccounts);
+        concurrentAccountsBox.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            concurrentAccounts = isChecked;
+            prefs.edit().putBoolean("concurrent_accounts", isChecked).apply();
+        });
+        tasksPanel.addView(concurrentAccountsBox);
+
         ScrollView taskScroll = new ScrollView(this);
         taskListLayout = new LinearLayout(this);
         taskListLayout.setOrientation(LinearLayout.VERTICAL);
@@ -359,7 +374,7 @@ public class MainActivity extends Activity {
         tasksPanel.addView(runRow);
 
         progressView = new TextView(this);
-        progressView.setText("勾选任务后点「开始执行」；「一键完成」会直接跑完全部京豆任务（统计任务不参与）。线程数控制同时执行的任务数（1-9）。");
+        progressView.setText("勾选任务后点「开始执行」；「一键完成」会直接跑完全部京豆任务（统计任务不参与）。线程数控制同时执行的任务数（1-9）。开启「单任务时并发所有账号」且只选 1 个任务时，所有账号同时执行。");
         progressView.setTextSize(12);
         progressView.setTextColor(SUB);
         progressView.setPadding(0, dp(6), 0, 0);
@@ -740,21 +755,31 @@ public class MainActivity extends Activity {
 
     private void startRunFiles(List<String> files) {
         final int threads = getThreads();
+        final boolean conc = concurrentAccounts && files.size() == 1;
         running = true;
         runBtn.setEnabled(false);
         oneClickBtn.setEnabled(false);
         stopBtn.setEnabled(true);
         if (threadsBar != null) threadsBar.setEnabled(false);
-        progressView.setText("正在执行…（共 " + files.size() + " 个任务，线程 " + threads + "）");
+        if (concurrentAccountsBox != null) concurrentAccountsBox.setEnabled(false);
+        if (conc) {
+            progressView.setText("正在执行…（单任务并发所有账号）");
+        } else {
+            progressView.setText("正在执行…（共 " + files.size() + " 个任务，线程 " + threads + "）");
+        }
         switchTab(1);
         appendLog("----------------------------------------");
-        appendLog("准备执行 " + files.size() + " 个任务（线程 " + threads + "）");
+        if (conc) {
+            appendLog("准备执行单任务 " + files.size() + " 个：并发所有账号");
+        } else {
+            appendLog("准备执行 " + files.size() + " 个任务（线程 " + threads + "）");
+        }
         final String filesJson = new JSONArray(files).toString();
         new Thread(() -> {
             String summary = "";
             try {
                 summary = Python.getInstance().getModule("runner")
-                        .callAttr("run_tasks", filesJson, new UiBridge(), threads).toString();
+                        .callAttr("run_tasks", filesJson, new UiBridge(), threads, conc).toString();
             } catch (Throwable t) {
                 summary = "{\"ok\":false,\"message\":\"" + String.valueOf(t.getMessage()).replace("\"", "'") + "\"}";
                 appendLog("运行失败: " + Log.getStackTraceString(t));
@@ -766,6 +791,7 @@ public class MainActivity extends Activity {
                 oneClickBtn.setEnabled(true);
                 stopBtn.setEnabled(false);
                 if (threadsBar != null) threadsBar.setEnabled(true);
+                if (concurrentAccountsBox != null) concurrentAccountsBox.setEnabled(true);
                 try {
                     JSONObject o = new JSONObject(result);
                     if (!o.optBoolean("ok", false)) {
