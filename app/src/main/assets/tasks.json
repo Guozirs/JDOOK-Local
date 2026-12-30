@@ -140,7 +140,7 @@
  {
   "file": "jd_jrdl.py",
   "name": "金融集电量",
-  "ver": "20261223",
+  "ver": "20261229",
   "group": "bean"
  },
  {
@@ -309,6 +309,12 @@
   "file": "jd_wyqdzx.py",
   "name": "网页签到中心",
   "ver": "20261115",
+  "group": "bean"
+ },
+ {
+  "file": "jd_xbrw.py",
+  "name": "线报任务",
+  "ver": "20261229",
   "group": "bean"
  },
  {

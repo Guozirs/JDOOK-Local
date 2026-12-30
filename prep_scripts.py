@@ -269,10 +269,17 @@ def main():
         if not m:
             continue
         ver = re.search(r"版本：(\d{8})", head)
-        tasks.append({"file": name, "name": m.group(1).strip(), "ver": ver.group(1) if ver else ""})
+        if name == "jd_yjwc.py":
+            group = "oneclick"
+        elif name in ("jd_beans_7days_new.py", "jd_sytj.py"):
+            group = "stats"
+        else:
+            group = "bean"
+        tasks.append({"file": name, "name": m.group(1).strip(), "ver": ver.group(1) if ver else "", "group": group})
     assets_dir = os.path.dirname(DST)
-    with open(os.path.join(assets_dir, "tasks.json"), "w", encoding="utf-8") as fh:
+    with open(os.path.join(assets_dir, "tasks.json"), "w", encoding="utf-8", newline="\n") as fh:
         json.dump(tasks, fh, ensure_ascii=False, indent=1)
+        fh.write("\n")
     print("prepared", len(os.listdir(DST)), "files in", DST, "and", len(tasks), "tasks")
 
 

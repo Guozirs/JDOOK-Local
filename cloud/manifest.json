@@ -1,8 +1,8 @@
 {
  "base": "app/src/main/assets/",
  "files": {
-  "jdook/CommonUtils.py": "312386f2308bb1c1f704dd8809fb425df225f005f708aec33e4e6004d5879241",
-  "jdook/account_common.py": "cdf1ef747510a8f9a8d614b7e3ccaa9b470c90e4db27a3e192c3f57666aa6724",
+  "jdook/CommonUtils.py": "a29a2d9333b116b6c6ff4ed04a2a9ada8d682c8033a717704ada6582991b1a16",
+  "jdook/account_common.py": "37a4fd611c4f63745530611b196aa75555d92799e8a46481bef03a99c1e2db30",
   "jdook/aesbox.py": "fae611a9878cbb7086c7f818aae89880964a3ce3c21d043d0194e7405fbc6ed4",
   "jdook/author_box.py": "bbd97eda4ba41e9ab4b40c3f6afb3d159a7dc20dcb05e2ab53f48ef9aa4a463f",
   "jdook/author_tasks.py": "7582cf3c974f1e0e2326f6be5a754ed8d8678f22d8928cca3ae7d00f63829a5b",
@@ -34,7 +34,7 @@
   "jdook/jd_jjg.py": "e9f18fd0db3a56475b010606801dfadb98f0f695fc890eb2eb45cc636d834e5a",
   "jdook/jd_joyyj.py": "1cce2860b28508d0bb567a50693f7d2d24a60ff1b86ae56f2522d77a3b099e1b",
   "jdook/jd_jrby.py": "4c47c64c891076db2a8d9a26419277519e43ed922f98458a4d5fed216fb20271",
-  "jdook/jd_jrdl.py": "3b7b3690f0b9b556801a71a9d282e32f4f5e546e4af2690ac857cb2455087984",
+  "jdook/jd_jrdl.py": "e83b6d1362d9c31fddc37a00848e8d5b0f6a57028ba5ae533cd86b7215186f15",
   "jdook/jd_jrld.py": "d7e64b968c22685983adb4847e372696b88a6aa43e2ef8c6e7ed0b8225872a8f",
   "jdook/jd_jrzd.py": "0516c60f940027cd04b65ca787212e0d819a11a9eff1f38984685295ee9b4d45",
   "jdook/jd_jyzs.py": "7d2fa05ff76022c877a7ba9291d07f3e63381f2c9ef65dbdd50aaeb030dd0da2",
@@ -64,6 +64,7 @@
   "jdook/jd_wmjq.py": "4ae8c520965311b70a7f74dde76b541b5e493d3a333e24fa4494db2b466a0a56",
   "jdook/jd_wskey_probe.py": "2df2677cd399ffa8a988566efeec7c62defbeffbd35b45176b065a2fd7fe6318",
   "jdook/jd_wyqdzx.py": "83fac9e9d7671c30aaa7b66f15e3b23c82b673e512e1835fdd8014b72a5d2edd",
+  "jdook/jd_xbrw.py": "0ed29d51bc0e79207c5a3ffe3ba26c282038a18a620c21528b17b3f5dbca64e0",
   "jdook/jd_xqmh.py": "9dcb691280b2402fd279330aee6d6bb4b134b8860207189ce8e1466114fa9e47",
   "jdook/jd_xszq.py": "97d73f7a1aa2a4b04132b9b3a164c4a24a7a72c142cfb71928162e0fb51c5d75",
   "jdook/jd_yhfg.py": "3bca04ccc38225202e2026737faffa34bef6899ee4a411b65d810a60ef7dc79b",
@@ -72,7 +73,7 @@
   "jdook/jd_zhf.py": "70d87cb59e8af0866a7f03c31ff9deb953906c98dd8adfd0e2d0bc6d12fa8ee8",
   "jdook/jd_zjd.py": "d008961a64481ecad41a8b11d8f8f726d3fda24202f8cc210d3e92bf90032feb",
   "jdook/jdlocal.py": "db7b75822c18cdfc3b4984485080274c0f16493dd18c504fe24e809b5f08d4c6",
-  "jdook/proxy_pool.py": "91193791261a5e670f5ba91bc7092d6b54b17bd53aa719b5bc46049980138a24",
+  "jdook/proxy_pool.py": "1b7ed6dd273733a2111ac7d4dc85aa9bca6da2656fdcf4b88883b39034d89025",
   "jdook/task_ap.py": "b22fbb9952e535f198a1808542fee2cfca974db0983706accfb1ffd6ef08c5b6",
   "jdook/task_auction.py": "2f5b5e0c9767f28163a2c6b0fb5960f2bc9091485b0f0bd8272d96383692ec1d",
   "jdook/task_babel.py": "56c697440887a3b48bd02ab7994ef3a0bb8e1022a8e385f350393da676435c6d",
@@ -88,8 +89,8 @@
   "jdook/task_plus.py": "2c4189db87cb55be7f492715a3f583270ac3e4ebb23718acd62307317faa41fe",
   "jdook/task_sign.py": "7ff7c3cdbf76bad1db1a13470c1f8079d2f1001c10b21e0bb943af385fcb485e",
   "jdook/task_wegame.py": "d2c78ca1edfdfee93c87904756f65001de985dba027cb68323d13b24f9849715",
-  "tasks.json": "01bf18a9fdc80c198c1641373bb078e85406e21f2df87f1fc7c709b635f8a0c2"
+  "tasks.json": "5d671e51d467191d803a6b3b17ee7043e06a1b7a4b10b38cfb3100fe5cc55bfb"
  },
  "repo": "Guozirs/JDOOK-Local",
- "version": "1.0.3"
+ "version": "1.0.4"
 }

@@ -195,7 +195,7 @@ def assist_trace(title: str, request: Any = None, response: Any = None, status: 
 
 # 通用助力的版本。请求作者服务器时带上，服务器按它决定能下发哪些活动链接。
 # 格式是当天日期加序号，同一天再改就递增，例如 20261201.1、20261201.2。
-ASSIST_VERSION = "20261226.2"
+ASSIST_VERSION = "20261229.8"
 # 通用助力的过程开关。本库保持 True，打包分享库时写成 False。
 # 普通脚本仍不打印。要看到过程，测试脚本还得把 ASSIST_TRACE 打开。
 DEBUG_ASSIST = False

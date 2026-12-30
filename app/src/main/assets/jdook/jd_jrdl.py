@@ -2,7 +2,7 @@
 '''
 new Env('金融集电量');
 1 1 1 1 1 1 jd_jrdl.py
-版本：20261223
+版本：20261229
 '''
 """
 京东金融「点点2048」边玩边赚，领任务电量和在线时长盲盒。
@@ -30,7 +30,7 @@ import time
 from typing import Any, Dict, List, Tuple
 from urllib.parse import urlsplit
 
-from account_common import note_expired_login, run_entry, run_main, save_script_earnings
+from account_common import live_cookie, note_expired_login, renew_expired_cookie, run_entry, run_main, save_script_earnings
 from edge_bridge import ApiError, H5stError
 from task_common import as_int
 from task_finance import FinanceClient, read_target, unwrap
@@ -465,6 +465,11 @@ class PowerClient(FinanceClient):
         except ApiError as exc:
             if "未登录" not in str(exc):
                 raise
+            if renew_expired_cookie(self.pin):
+                self.cookie = live_cookie(self.cookie)
+                self.do_tasks()
+                self.play_all_boxes()
+                return
             print("网页登录已失效。京东 App 仍显示登录时，重新抓一条请求，换上新的 pt_key 再跑")
             print("已经挂上的时长还在，不用从头计")
             note_expired_login(self.pin)
