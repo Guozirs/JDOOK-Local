@@ -2,6 +2,7 @@ package com.jdook.local;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.net.Uri;
 import android.os.Build;
@@ -18,40 +19,95 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.ConnectException;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLDecoder;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.List;
+import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.ThreadFactory;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.concurrent.atomic.AtomicInteger;
 
-/**
- * 云更新：脚本从仓库 main 分支的 app/src/main/assets 同步，APK 从 GitHub Releases 下载。
- * 仓库：https://github.com/Guozirs/JDOOK-Local
- */
 final class Updater {
     static final String OWNER = "Guozirs";
     static final String REPO = "JDOOK-Local";
     static final String BRANCH = "main";
-    static final String ASSET_BASE =
-            "https://raw.githubusercontent.com/" + OWNER + "/" + REPO + "/" + BRANCH + "/app/src/main/assets/";
-    static final String MANIFEST_URL =
-            "https://raw.githubusercontent.com/" + OWNER + "/" + REPO + "/" + BRANCH + "/cloud/manifest.json";
+    private static final String RAW_ROOT =
+            "https://raw.githubusercontent.com/" + OWNER + "/" + REPO + "/" + BRANCH + "/";
     static final String RELEASE_API =
             "https://api.github.com/repos/" + OWNER + "/" + REPO + "/releases/latest";
+    private static final String RELEASE_WEB =
+            "https://github.com/" + OWNER + "/" + REPO + "/releases/latest";
+    private static final String PREFS = "jdook";
+    private static final String PREF_SOURCE = "cloud_source";
     private static final String UA = "JDOOK-Local";
 
+    // Ordered update sources. The first reachable one is cached in prefs and tried first later.
+    private static final String[] SOURCE_NAMES = {
+            "github", "jsdelivr-fastly", "jsdelivr-gcore", "jsdelivr-cdn", "gh-proxy", "ghproxy.net"
+    };
+    private static final String[] SOURCE_BASES = {
+            RAW_ROOT,
+            "https://fastly.jsdelivr.net/gh/" + OWNER + "/" + REPO + "@" + BRANCH + "/",
+            "https://gcore.jsdelivr.net/gh/" + OWNER + "/" + REPO + "@" + BRANCH + "/",
+            "https://cdn.jsdelivr.net/gh/" + OWNER + "/" + REPO + "@" + BRANCH + "/",
+            "https://gh-proxy.com/https://raw.githubusercontent.com/" + OWNER + "/" + REPO + "/" + BRANCH + "/",
+            "https://ghproxy.net/https://raw.githubusercontent.com/" + OWNER + "/" + REPO + "/" + BRANCH + "/"
+    };
+    private static final String[] APK_MIRROR_PREFIXES = {
+            "https://gh-proxy.com/", "https://ghproxy.net/"
+    };
+
     private Updater() {
+    }
+
+    private static final class SourceResult {
+        final int source;
+        final String text;
+        final Exception error;
+
+        SourceResult(int source, String text, Exception error) {
+            this.source = source;
+            this.text = text;
+            this.error = error;
+        }
+    }
+
+    private static final class SourceHit {
+        final String text;
+        final int source;
+
+        SourceHit(String text, int source) {
+            this.text = text;
+            this.source = source;
+        }
     }
 
     // ------------------------------------------------------------------ scripts
 
     /**
-     * 拉取 manifest，按 sha256 对比本地文件；manifest 版本高于本地已知版本时做完整同步，
-     * 否则只补回缺失文件。返回给人看的结果文字。
+     * Fetch manifest from the fastest reachable mirror, compare sha256 with local files,
+     * and download only missing or changed files. Returns a user-facing result string.
      */
     static String updateScripts(Context ctx) throws Exception {
         File filesDir = ctx.getFilesDir();
-        JSONObject manifest = new JSONObject(httpGetString(MANIFEST_URL, null));
+        SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        int preferred = sp.getInt(PREF_SOURCE, 0);
+        if (preferred < 0 || preferred >= SOURCE_BASES.length) preferred = 0;
+
+        SourceHit hit = fetchManifest(preferred);
+        int source = hit.source;
+        JSONObject manifest = new JSONObject(hit.text);
         String version = manifest.optString("version", "").trim();
         JSONObject files = manifest.optJSONObject("files");
         if (files == null) throw new IOException("manifest 格式不对");
@@ -77,17 +133,16 @@ final class Updater {
                 if (want.equalsIgnoreCase(sha256(dst))) continue;
             }
             try {
-                byte[] data = httpGetBytes(ASSET_BASE + rel, 64 * 1024 * 1024);
-                if (!want.equalsIgnoreCase(sha256(data))) {
-                    failed++;
-                    continue;
-                }
+                byte[] data = fetchAsset("app/src/main/assets/" + rel, 64 * 1024 * 1024, source, want);
                 writeAtomic(dst, data);
                 if (exists) updated++;
                 else restored++;
             } catch (Exception e) {
                 failed++;
             }
+        }
+        if (updated > 0 || restored > 0 || failed == 0) {
+            sp.edit().putInt(PREF_SOURCE, source).apply();
         }
         if (full && failed == 0 && !version.isEmpty()) {
             writeAtomic(cloudVer, version.getBytes(StandardCharsets.UTF_8));
@@ -108,10 +163,156 @@ final class Updater {
         return sb.toString();
     }
 
+    private static SourceHit fetchManifest(int preferred) throws Exception {
+        int n = SOURCE_BASES.length;
+        ExecutorService pool = Executors.newFixedThreadPool(n, fetchThreadFactory());
+        ExecutorCompletionService<SourceResult> ecs = new ExecutorCompletionService<>(pool);
+        List<Future<SourceResult>> futures = new ArrayList<>(n);
+        try {
+            for (int src : sourceOrder(preferred)) {
+                final int idx = src;
+                futures.add(ecs.submit(() -> {
+                    try {
+                        String text = httpGetString(SOURCE_BASES[idx] + "cloud/manifest.json", null, 6000, 12000);
+                        return new SourceResult(idx, text, null);
+                    } catch (Exception e) {
+                        return new SourceResult(idx, null, e);
+                    }
+                }));
+            }
+            for (int i = 0; i < n; i++) {
+                SourceResult r = ecs.take().get();
+                if (r.error == null) return new SourceHit(r.text, r.source);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        StringBuilder detail = new StringBuilder();
+        for (Future<SourceResult> f : futures) {
+            try {
+                SourceResult r = f.get();
+                if (r.source >= 0 && detail.length() > 0) detail.append("；");
+                detail.append(SOURCE_NAMES[r.source]).append(": ").append(shortErr(r.error));
+            } catch (Exception e) {
+                detail.append("；").append(shortErr(e));
+            }
+        }
+        throw new IOException("所有更新源均不可用（" + detail + "）");
+    }
+
+    private static byte[] fetchAsset(String path, int maxBytes, int preferred, String wantSha) throws Exception {
+        Exception last = null;
+        StringBuilder detail = new StringBuilder();
+        for (int idx : sourceOrder(preferred)) {
+            try {
+                byte[] data = httpGetBytes(SOURCE_BASES[idx] + path, maxBytes, 8000, 25000);
+                if (wantSha != null && !wantSha.isEmpty() && !wantSha.equalsIgnoreCase(sha256(data))) {
+                    last = new IOException("校验不一致");
+                    if (detail.length() > 0) detail.append("；");
+                    detail.append(SOURCE_NAMES[idx]).append(": 校验不一致");
+                    continue;
+                }
+                return data;
+            } catch (Exception e) {
+                last = e;
+                if (detail.length() > 0) detail.append("；");
+                detail.append(SOURCE_NAMES[idx]).append(": ").append(shortErr(e));
+            }
+        }
+        throw new IOException(last == null ? "没有可用更新源" : detail.toString());
+    }
+
+    private static int[] sourceOrder(int preferred) {
+        int n = SOURCE_BASES.length;
+        int[] order = new int[n];
+        order[0] = preferred;
+        int k = 1;
+        for (int i = 0; i < n; i++) {
+            if (i == preferred) continue;
+            order[k++] = i;
+        }
+        return order;
+    }
+
+    private static ThreadFactory fetchThreadFactory() {
+        final AtomicInteger seq = new AtomicInteger();
+        return r -> {
+            Thread t = new Thread(r, "jdook-fetch-" + seq.incrementAndGet());
+            t.setDaemon(true);
+            return t;
+        };
+    }
+
     // ------------------------------------------------------------------ app release
 
     static JSONObject latestRelease() throws Exception {
-        return new JSONObject(httpGetString(RELEASE_API, "application/vnd.github+json"));
+        Exception apiErr = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                return new JSONObject(httpGetString(RELEASE_API, "application/vnd.github+json", 8000, 15000));
+            } catch (Exception e) {
+                apiErr = e;
+                String m = String.valueOf(e.getMessage());
+                if (m.contains("403") || m.contains("404")) break;
+            }
+        }
+        try {
+            JSONObject rel = latestReleaseViaWeb();
+            if (rel != null) return rel;
+        } catch (Exception ignored) {
+        }
+        throw apiErr != null ? apiErr : new IOException("无法检查新版本");
+    }
+
+    /**
+     * Fallback when api.github.com is rate limited or blocked: resolve the latest tag from
+     * github.com/releases/latest redirect and find the apk asset on the expanded assets page.
+     */
+    private static JSONObject latestReleaseViaWeb() throws Exception {
+        String finalUrl = finalRedirectUrl(RELEASE_WEB, 8000, 15000);
+        int idx = finalUrl.indexOf("/releases/tag/");
+        if (idx < 0) return null;
+        String tag = finalUrl.substring(idx + "/releases/tag/".length());
+        int cut = tag.indexOf('?');
+        if (cut >= 0) tag = tag.substring(0, cut);
+        cut = tag.indexOf('#');
+        if (cut >= 0) tag = tag.substring(0, cut);
+        tag = URLDecoder.decode(tag.trim(), "UTF-8");
+        if (tag.isEmpty()) return null;
+
+        String apkUrl = "";
+        try {
+            String html = httpGetString(
+                    "https://github.com/" + OWNER + "/" + REPO + "/releases/expanded_assets/" + tag,
+                    null, 8000, 15000);
+            Matcher m = Pattern.compile("href=\"([^\"]*/releases/download/[^\"]+\\.apk)\"").matcher(html);
+            String fallback = "";
+            while (m.find()) {
+                String href = m.group(1);
+                String full = href.startsWith("http") ? href : "https://github.com" + href;
+                String lower = full.toLowerCase();
+                if (lower.contains("release") || lower.contains("jdook")) {
+                    apkUrl = full;
+                    break;
+                }
+                if (fallback.isEmpty()) fallback = full;
+            }
+            if (apkUrl.isEmpty()) apkUrl = fallback;
+        } catch (Exception ignored) {
+        }
+        if (apkUrl.isEmpty()) {
+            apkUrl = "https://github.com/" + OWNER + "/" + REPO + "/releases/download/" + tag + "/app-release.apk";
+        }
+        JSONObject rel = new JSONObject();
+        rel.put("tag_name", "v" + tag.replaceFirst("^[vV]", ""));
+        rel.put("body", "");
+        JSONArray assets = new JSONArray();
+        JSONObject a = new JSONObject();
+        a.put("name", "app-release.apk");
+        a.put("browser_download_url", apkUrl);
+        assets.put(a);
+        rel.put("assets", assets);
+        return rel;
     }
 
     static String releaseTag(JSONObject release) {
@@ -167,9 +368,83 @@ final class Updater {
         String safe = tag.replaceAll("[^0-9A-Za-z._-]", "_");
         if (safe.isEmpty()) safe = "latest";
         File dst = new File(dir, "JDOOK-" + safe + ".apk");
-        byte[] data = httpGetBytes(url, 256 * 1024 * 1024);
-        writeAtomic(dst, data);
-        return dst.getAbsolutePath();
+
+        List<String> candidates = apkCandidates(url);
+        if (candidates.isEmpty()) throw new IOException("下载地址为空");
+        StringBuilder detail = new StringBuilder();
+        Exception last = null;
+        for (String candidate : candidates) {
+            try {
+                downloadToFile(candidate, dst, 256 * 1024 * 1024);
+                if (!looksLikeApk(dst)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    dst.delete();
+                    last = new IOException("下载内容不是有效 APK");
+                } else {
+                    return dst.getAbsolutePath();
+                }
+            } catch (Exception e) {
+                last = e;
+            }
+            if (detail.length() > 0) detail.append("；");
+            detail.append(hostOf(candidate)).append(": ").append(shortErr(last));
+        }
+        throw new IOException("所有下载地址均失败（" + detail + "）");
+    }
+
+    private static List<String> apkCandidates(String url) {
+        List<String> out = new ArrayList<>();
+        if (url == null || url.isEmpty()) return out;
+        out.add(url);
+        if (url.startsWith("https://")) {
+            for (String prefix : APK_MIRROR_PREFIXES) {
+                out.add(prefix + url);
+            }
+        }
+        return out;
+    }
+
+    private static void downloadToFile(String url, File dst, int maxBytes) throws IOException {
+        File parent = dst.getParentFile();
+        if (parent != null && !parent.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            parent.mkdirs();
+        }
+        File part = new File(parent, dst.getName() + ".part");
+        //noinspection ResultOfMethodCallIgnored
+        if (part.exists()) part.delete();
+        try {
+            try (InputStream in = openStream(url, null, 12000, 60000);
+                 FileOutputStream out = new FileOutputStream(part)) {
+                byte[] buf = new byte[65536];
+                long total = 0;
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    total += n;
+                    if (total > maxBytes) throw new IOException("文件过大");
+                    out.write(buf, 0, n);
+                }
+                out.flush();
+                out.getFD().sync();
+            }
+            if (dst.exists() && !dst.delete()) throw new IOException("无法覆盖 " + dst.getName());
+            if (!part.renameTo(dst)) throw new IOException("无法写入 " + dst.getName());
+        } catch (IOException | RuntimeException e) {
+            //noinspection ResultOfMethodCallIgnored
+            part.delete();
+            throw e;
+        }
+    }
+
+    private static boolean looksLikeApk(File f) {
+        if (!f.isFile() || f.length() < 1024) return false;
+        try (FileInputStream in = new FileInputStream(f)) {
+            int a = in.read();
+            int b = in.read();
+            return a == 'P' && b == 'K';
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     static boolean canInstall(Context ctx) {
@@ -205,7 +480,7 @@ final class Updater {
 
     // ------------------------------------------------------------------ helpers
 
-    /** 语义化比较，返回 -1 / 0 / 1；忽略前缀 v。 */
+    /** Numeric version comparison, returns -1 / 0 / 1; leading v is ignored. */
     static int compareVersion(String a, String b) {
         String[] pa = parts(a);
         String[] pb = parts(b);
@@ -231,6 +506,48 @@ final class Updater {
         } catch (NumberFormatException e) {
             return 0;
         }
+    }
+
+    private static String shortErr(Exception e) {
+        if (e == null) return "未知错误";
+        if (e instanceof UnknownHostException) return "域名解析失败";
+        if (e instanceof ConnectException) return "连接失败";
+        String m = e.getMessage();
+        if (m == null || m.isEmpty()) return e.getClass().getSimpleName();
+        String lower = m.toLowerCase();
+        if (lower.contains("timed out") || lower.contains("timeout")) return "超时";
+        return m;
+    }
+
+    private static String hostOf(String url) {
+        try {
+            String h = new URL(url).getHost();
+            return h == null || h.isEmpty() ? "下载源" : h;
+        } catch (Exception e) {
+            return "下载源";
+        }
+    }
+
+    private static String finalRedirectUrl(String url, int connectMs, int readMs) throws IOException {
+        URL u = new URL(url);
+        for (int hop = 0; hop < 5; hop++) {
+            HttpURLConnection conn = (HttpURLConnection) u.openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(connectMs);
+            conn.setReadTimeout(readMs);
+            conn.setRequestProperty("User-Agent", UA);
+            int code = conn.getResponseCode();
+            String loc = conn.getHeaderField("Location");
+            conn.disconnect();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                if (loc == null) throw new IOException("HTTP " + code + " 无跳转地址");
+                u = new URL(u, loc);
+                continue;
+            }
+            if (code < 200 || code >= 300) throw new IOException("HTTP " + code);
+            return u.toString();
+        }
+        throw new IOException("跳转次数过多");
     }
 
     private static InputStream openStream(String url, String accept, int connectMs, int readMs) throws IOException {
@@ -263,8 +580,8 @@ final class Updater {
         throw new IOException("跳转次数过多");
     }
 
-    private static String httpGetString(String url, String accept) throws Exception {
-        try (InputStream in = openStream(url, accept, 15000, 30000)) {
+    private static String httpGetString(String url, String accept, int connectMs, int readMs) throws Exception {
+        try (InputStream in = openStream(url, accept, connectMs, readMs)) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buf = new byte[16384];
             int n;
@@ -273,8 +590,8 @@ final class Updater {
         }
     }
 
-    private static byte[] httpGetBytes(String url, int maxBytes) throws Exception {
-        try (InputStream in = openStream(url, null, 20000, 60000)) {
+    private static byte[] httpGetBytes(String url, int maxBytes, int connectMs, int readMs) throws Exception {
+        try (InputStream in = openStream(url, null, connectMs, readMs)) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buf = new byte[32768];
             int n;
