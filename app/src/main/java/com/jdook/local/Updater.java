@@ -67,6 +67,11 @@ final class Updater {
     private static final String[] APK_MIRROR_PREFIXES = {
             "https://gh-proxy.com/", "https://ghproxy.net/"
     };
+    // Live sources are queried first so a stale CDN cache never hides a new manifest.
+    private static final int[][] SOURCE_GROUPS = {
+            {0, 4, 5},
+            {1, 2, 3}
+    };
 
     private Updater() {
     }
@@ -164,12 +169,23 @@ final class Updater {
     }
 
     private static SourceHit fetchManifest(int preferred) throws Exception {
-        int n = SOURCE_BASES.length;
+        StringBuilder detail = new StringBuilder();
+        for (int[] group : SOURCE_GROUPS) {
+            try {
+                return fetchGroup(group, preferred, detail);
+            } catch (Exception ignored) {
+            }
+        }
+        throw new IOException("所有更新源均不可用（" + detail + "）");
+    }
+
+    private static SourceHit fetchGroup(int[] group, int preferred, StringBuilder detail) throws Exception {
+        int n = group.length;
         ExecutorService pool = Executors.newFixedThreadPool(n, fetchThreadFactory());
         ExecutorCompletionService<SourceResult> ecs = new ExecutorCompletionService<>(pool);
         List<Future<SourceResult>> futures = new ArrayList<>(n);
         try {
-            for (int src : sourceOrder(preferred)) {
+            for (int src : orderWithin(group, preferred)) {
                 final int idx = src;
                 futures.add(ecs.submit(() -> {
                     try {
@@ -187,17 +203,32 @@ final class Updater {
         } finally {
             pool.shutdownNow();
         }
-        StringBuilder detail = new StringBuilder();
         for (Future<SourceResult> f : futures) {
             try {
                 SourceResult r = f.get();
-                if (r.source >= 0 && detail.length() > 0) detail.append("；");
+                if (detail.length() > 0) detail.append("；");
                 detail.append(SOURCE_NAMES[r.source]).append(": ").append(shortErr(r.error));
             } catch (Exception e) {
-                detail.append("；").append(shortErr(e));
+                if (detail.length() > 0) detail.append("；");
+                detail.append(shortErr(e));
             }
         }
-        throw new IOException("所有更新源均不可用（" + detail + "）");
+        throw new IOException(detail.toString());
+    }
+
+    private static int[] orderWithin(int[] group, int preferred) {
+        int[] order = new int[group.length];
+        int k = 0;
+        boolean hasPreferred = false;
+        for (int idx : group) {
+            if (idx == preferred) hasPreferred = true;
+        }
+        if (hasPreferred) order[k++] = preferred;
+        for (int idx : group) {
+            if (idx == preferred) continue;
+            order[k++] = idx;
+        }
+        return order;
     }
 
     private static byte[] fetchAsset(String path, int maxBytes, int preferred, String wantSha) throws Exception {
@@ -225,11 +256,13 @@ final class Updater {
     private static int[] sourceOrder(int preferred) {
         int n = SOURCE_BASES.length;
         int[] order = new int[n];
-        order[0] = preferred;
-        int k = 1;
-        for (int i = 0; i < n; i++) {
-            if (i == preferred) continue;
-            order[k++] = i;
+        int k = 0;
+        order[k++] = preferred;
+        for (int[] group : SOURCE_GROUPS) {
+            for (int idx : group) {
+                if (idx == preferred) continue;
+                order[k++] = idx;
+            }
         }
         return order;
     }
