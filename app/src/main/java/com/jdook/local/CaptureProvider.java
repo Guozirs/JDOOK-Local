@@ -21,17 +21,19 @@ public class CaptureProvider extends ContentProvider {
 
     @Override
     public Bundle call(String method, String arg, Bundle extras) {
+        boolean ok = false;
         if ("import".equals(method) && extras != null) {
             String cookie = extras.getString("cookie");
             String wg = extras.getString("wg_token");
             String ttt = extras.getString("tttparams");
             String loc = extras.getString("loc");
             if (cookie != null && cookie.contains("pt_key=") && cookie.contains("pt_pin=")) {
-                CookieReceiver.importAsync(getContext(), cookie, wg, ttt, loc, null);
+                org.json.JSONObject res = CookieReceiver.importBlocking(getContext(), cookie, wg, ttt, loc);
+                ok = CookieReceiver.importOk(res);
             }
         }
         Bundle out = new Bundle();
-        out.putBoolean("ok", true);
+        out.putBoolean("ok", ok);
         return out;
     }
 

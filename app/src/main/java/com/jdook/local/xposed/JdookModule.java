@@ -67,6 +67,10 @@ public class JdookModule extends XposedModule {
     private volatile ClassLoader hostLoader;
     private volatile boolean wgFetchRunning = false;
     private volatile long lastWgFetchAt = 0L;
+    private volatile int retryBudget = 0;
+    private volatile boolean retryPosted = false;
+    private final java.util.concurrent.atomic.AtomicBoolean delivering =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
     private boolean installed = false;
 
     @Override
@@ -851,6 +855,7 @@ public class JdookModule extends XposedModule {
         if (len < 100 || len > 600 || !v.startsWith("jdd01")) return;
         if (v.equals(lastWg)) return;
         lastWg = v;
+        retryBudget = Math.max(retryBudget, 15);
         try {
             log(4, null, TAG + "captured wg-sdk-token len=" + len);
         } catch (Throwable ignored) {}
@@ -880,8 +885,8 @@ public class JdookModule extends XposedModule {
             }
             // On a cold start the WebView cookie store may still be empty on the first resume,
             // and the next activity resume falls inside the throttle window, so retry later.
+            retryBudget = Math.max(retryBudget, 12);
             scheduleRetry(2000L);
-            scheduleRetry(5000L);
             triggerWgFetch();
             readLocation();
         } catch (Throwable t) {
@@ -894,6 +899,7 @@ public class JdookModule extends XposedModule {
     private final Runnable retryCheck = new Runnable() {
         @Override
         public void run() {
+            retryPosted = false;
             try {
                 checkAndSync();
             } catch (Throwable ignored) {}
@@ -903,7 +909,8 @@ public class JdookModule extends XposedModule {
     private void scheduleRetry(long delayMs) {
         if (!lastSynced.isEmpty()) return;
         Handler h = main;
-        if (h == null) return;
+        if (h == null || retryPosted) return;
+        retryPosted = true;
         h.postDelayed(retryCheck, delayMs);
     }
 
@@ -987,50 +994,97 @@ public class JdookModule extends XposedModule {
         String sig = pin + "|" + key + (wg.isEmpty() ? "" : "|" + wg)
                 + (loc.isEmpty() ? "" : "|" + loc);
         if (sig.equals(lastSynced)) return;
-        String cookie = "pt_key=" + key + "; pt_pin=" + pin + ";";
-        Intent i = new Intent(ACTION);
-        i.setClassName(RECEIVER_PKG, RECEIVER_CLS);
-        i.putExtra("cookie", cookie);
-        i.putExtra("pt_key", key);
-        i.putExtra("pt_pin", pin);
-        if (!wg.isEmpty()) i.putExtra("wg_token", wg);
-        if (!ttt.isEmpty()) i.putExtra("tttparams", ttt);
-        if (!loc.isEmpty()) i.putExtra("loc", loc);
-        i.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
-        boolean confirmed = false;
-        // Preferred: a ContentProvider call reports success only when the app process really
-        // handled the import. If the ROM blocks the wake-up the call throws, lastSynced stays
-        // empty and the next JD app resume retries.
+        if (!delivering.compareAndSet(false, true)) return;
+        final String fSig = sig;
+        final String fKey = key;
+        final String fPin = pin;
+        final String fWg = wg;
+        final String fTtt = ttt;
+        final String fLoc = loc;
+        final String cookie = "pt_key=" + key + "; pt_pin=" + pin + ";";
         try {
-            android.os.Bundle args = new android.os.Bundle();
-            args.putString("cookie", cookie);
-            if (!wg.isEmpty()) args.putString("wg_token", wg);
-            if (!ttt.isEmpty()) args.putString("tttparams", ttt);
-            if (!loc.isEmpty()) args.putString("loc", loc);
-            android.os.Bundle out = ctx.getContentResolver().call(
-                    android.net.Uri.parse("content://com.jdook.local.capture"), "import", null, args);
-            confirmed = out != null && out.getBoolean("ok", false);
+            new Thread(() -> deliver(ctx, cookie, fKey, fPin, fWg, fTtt, fLoc, fSig),
+                    "jdook-deliver").start();
         } catch (Throwable t) {
-            try {
-                log(5, null, TAG + "provider notify failed: " + t);
-            } catch (Throwable ignored) {}
+            delivering.set(false);
         }
-        // Fallback broadcast, also covers app builds without the provider.
-        if (!confirmed) {
+    }
+
+    /**
+     * Runs off the main thread: the provider call blocks until the JDOOK app reports a real
+     * import result, so it must never run on the host UI thread.
+     */
+    private void deliver(Context ctx, String cookie, String key, String pin,
+                         String wg, String ttt, String loc, String sig) {
+        boolean confirmed = false;
+        try {
+            // Preferred: a ContentProvider call reports success only when the app process really
+            // handled the import. If the ROM blocks the wake-up the call throws or returns false,
+            // lastSynced stays empty and retries keep going until the app becomes reachable.
             try {
-                ctx.sendBroadcast(i);
+                android.os.Bundle args = new android.os.Bundle();
+                args.putString("cookie", cookie);
+                if (!wg.isEmpty()) args.putString("wg_token", wg);
+                if (!ttt.isEmpty()) args.putString("tttparams", ttt);
+                if (!loc.isEmpty()) args.putString("loc", loc);
+                android.os.Bundle out = ctx.getContentResolver().call(
+                        android.net.Uri.parse("content://com.jdook.local.capture"), "import", null, args);
+                confirmed = out != null && out.getBoolean("ok", false);
             } catch (Throwable t) {
                 try {
-                    log(6, null, TAG + "send broadcast failed", t);
+                    log(5, null, TAG + "provider notify failed: " + t);
                 } catch (Throwable ignored) {}
             }
+            // Fallback broadcast, also covers app builds without the provider.
+            if (!confirmed) {
+                try {
+                    Intent i = new Intent(ACTION);
+                    i.setClassName(RECEIVER_PKG, RECEIVER_CLS);
+                    i.putExtra("cookie", cookie);
+                    i.putExtra("pt_key", key);
+                    i.putExtra("pt_pin", pin);
+                    if (!wg.isEmpty()) i.putExtra("wg_token", wg);
+                    if (!ttt.isEmpty()) i.putExtra("tttparams", ttt);
+                    if (!loc.isEmpty()) i.putExtra("loc", loc);
+                    i.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
+                    ctx.sendBroadcast(i);
+                } catch (Throwable t) {
+                    try {
+                        log(6, null, TAG + "send broadcast failed", t);
+                    } catch (Throwable ignored) {}
+                }
+            }
+            if (confirmed) lastSynced = sig;
+            try {
+                log(4, null, TAG + "cookie for " + pin + (confirmed ? " delivered" : " sent, unconfirmed")
+                        + (wg.isEmpty() ? "" : " (with wg-sdk-token len=" + wg.length() + ")")
+                        + (loc.isEmpty() ? "" : " (with location " + loc + ")"));
+            } catch (Throwable ignored) {}
+        } finally {
+            delivering.set(false);
+            Handler h = main;
+            if (h != null) {
+                if (confirmed) {
+                    // A newer cookie may have been captured while this delivery was running.
+                    h.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                checkAndSync();
+                            } catch (Throwable ignored) {}
+                        }
+                    });
+                } else if (retryBudget > 0) {
+                    retryBudget--;
+                    h.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            scheduleRetry(3000L);
+                        }
+                    });
+                }
+            }
         }
-        if (confirmed) lastSynced = sig;
-        try {
-            log(4, null, TAG + "cookie for " + pin + (confirmed ? " delivered" : " sent, unconfirmed")
-                    + (wg.isEmpty() ? "" : " (with wg-sdk-token len=" + wg.length() + ")")
-                    + (loc.isEmpty() ? "" : " (with location " + loc + ")"));
-        } catch (Throwable ignored) {}
     }
 
     private static String find(Pattern p, String text) {

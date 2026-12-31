@@ -510,7 +510,7 @@ private fun AccountsPage(state: AppState, host: AppHost) {
         }
         Text(
             text = if (state.moduleActive) {
-                "LSPosed 模块：已激活（在京东 App 里打开一下即可自动同步登录态与 wg-sdk-token）；若打开过京东仍没同步，请在系统设置里允许本应用「自启动 / 关联启动」，或先打开本应用再切到京东"
+                "LSPosed 模块：已激活（在京东 App 里打开一下即可自动同步登录态与 wg-sdk-token）；若打开过京东仍没同步，请在系统设置里允许本应用「自启动 / 关联启动」、省电策略设为「无限制」（小米 HyperOS / OPPO ColorOS 默认会冻结后台应用阻断同步），并保持本应用后台运行（同步守护通知）"
             } else {
                 "LSPosed 模块：未激活（可用下方网页登录或粘贴 Cookie；激活后自动同步）"
             },

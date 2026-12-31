@@ -70,6 +70,7 @@ public class MainActivity extends ComponentActivity implements AppHost {
     protected void onResume() {
         super.onResume();
         uiVisible = true;
+        GuardService.start(this);
         WebEngine.init(this);
         XposedManager.init(this);
         XposedManager.setChangeListener(() -> ui.post(this::refreshModuleStatus));
