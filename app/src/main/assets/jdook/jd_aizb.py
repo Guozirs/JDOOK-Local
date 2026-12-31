@@ -2,15 +2,23 @@
 '''
 new Env('AI装备');
 21 0 * * * jd_aizb.py
-版本：20261119
+版本：20261230
 '''
 """
-AI装备：签到、浏览会场领豆，再抽奖、做会场任务，有次数再抽。
+AI装备：签到、浏览会场领豆，再按分享码助力，然后抽奖、做会场任务，有次数再抽。
 
 签到和浏览的数据来自 Fiddler 抓包 AI装备.har（2026-11-15）。
 页面 https://pro.m.jd.com/mall/active/3skw64E2o8zoGcqm41gsewXHgdvR/index.html
 babelChannel=ttt51。签到是手动领取。浏览会场先打开地址，等倒计时，再完成，再领奖。这次倒计时是 5 秒。
-签到和浏览的接口见 utils/task_jxzy.py。分享助力要好友，小组件要从桌面点开，跳过。
+签到和浏览的接口见 utils/task_jxzy.py。小组件要从桌面点开，跳过。
+
+助力来自 Fiddler 抓包 ai装备助力.har（2026-12-30）。和手机馆、京东惊喜同一套：
+jxzy_active_signHelp，h5st appId=f85a9。分享页 babelChannel=ttt99。
+助力码是签到查询 helpTask.shareId，分享链接上的参数是 sign_share_id。
+code=0 成功。3036 是今天已经帮过这位好友。3035 是不能给自己助力。
+第一个号先助力服务器下发的助力码，其他的助力第一个号。不助力自己。
+助力码按这次运行记在内存里，不读不写缓存文件。个人设置里的上报号取到自己的码后上报服务器。
+助力没成功也继续签到、浏览和抽奖。抽奖首页的 inviter 不是这次助力用的码。
 
 抽奖和会场任务来自 Fiddler 抓包 AI装备抽奖.har（2026-11-19）。业务请求都在 api.m.jd.com，appid=activities_platform。
 linkId=NSQSfVYLpEfSOmdbM1aByQ。
@@ -18,7 +26,7 @@ linkId=NSQSfVYLpEfSOmdbM1aByQ。
 1. 首页进入   apReportTaskPreInfo       h5st 固定为 null，body 带 babelChannel=ttt51
 2. 进首页     inviteFissionBeforeHome   h5st appId=02f8d
               inviteFissionHome         h5st appId=eb67b
-   inviter 固定为空。这次抓包没有助力请求。
+   inviter 固定为空。抽奖这层这次抓包没有助力请求。
 3. 抽奖       inviteFissionPoll         h5st appId=b3f11
               inviteFissionDrawPrize    h5st appId=c02c6
    先查次数再抽。次数看首页 prizeNum。80202 不换代理。次数少了按已完成继续抽，次数没少才是火爆，等几秒再试。
@@ -33,7 +41,21 @@ linkId=NSQSfVYLpEfSOmdbM1aByQ。
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from account_common import apply_device, carried_earnings, pause, run_entry, run_main, save_script_earnings
+from proxy_pool import ProxyError, pool
+from account_common import (
+    LOGIN_HOT,
+    NoAccounts,
+    account_session,
+    apply_device,
+    carried_earnings,
+    check_login,
+    notify,
+    pause,
+    ready_accounts,
+    run_account,
+    run_entry,
+    save_script_earnings,
+)
 from edge_bridge import ApiError, EdgeBridge, H5stError
 from task_ap import AREA, CHANNEL, ap_form, ensure_ok, is_ok, page_call
 from task_common import as_int, compact, money_text, print_gain, red_amount, titled
@@ -49,8 +71,14 @@ PAGE = (
 LOTTERY_PAGE = "https://pro.m.jd.com/mall/active/" + PAGE_ID + "/index.html"
 CRAFT_ID = "6a66f5511177f59203da3347"
 TTT_ID = "ttt51"
+SHARE_TTT = "ttt99"
 # 2、3 是浏览。
 BROWSE_TYPES = {2, 3}
+H5ST_HELP = "f85a9"
+HELP_DONE = 3036
+HELP_SELF = 3035
+
+_live_codes: Dict[str, str] = {}
 
 LINK_ID = "NSQSfVYLpEfSOmdbM1aByQ"
 BABEL_CHANNEL = "ttt51"
@@ -414,24 +442,151 @@ class LotteryClient:
             self.close()
 
 
-def run_account(cookie: str) -> None:
-    activity = JxzyActivity(cookie, PAGE, CRAFT_ID, TTT_ID, BROWSE_TYPES, open_venue=True)
-    try:
-        activity.do_sign()
-        activity.do_tasks()
-    finally:
-        _, red, water, harvest = carried_earnings()
-        save_script_earnings(cookie, activity.beans, red, water=water, harvest=harvest)
-        activity.close()
+class EquipSign(JxzyActivity):
+    def __init__(self, cookie: str, pin: str):
+        super().__init__(cookie, PAGE, CRAFT_ID, TTT_ID, BROWSE_TYPES, open_venue=True)
+        self.pin = pin
+        self.share_id = ""
+
+    def run(self, code: str = "", label: str = "") -> None:
+        try:
+            self.do_sign()
+            self.remember()
+            if code:
+                self.assist_one(label or code, code)
+            self.do_tasks()
+        finally:
+            _, red, water, harvest = carried_earnings()
+            save_script_earnings(self.cookie, self.beans, red, water=water, harvest=harvest)
+            self.close()
+
+    def remember(self) -> None:
+        data = self.call(
+            "jxzy_active_querySign",
+            {"source": "jxzy", "craftId": self.craft_id, "tttId": SHARE_TTT},
+        )
+        info = data.get("data") if isinstance(data.get("data"), dict) else {}
+        task = info.get("helpTask") if isinstance(info.get("helpTask"), dict) else {}
+        code = str(task.get("shareId") or "").strip()
+        self.share_id = code
+        if code:
+            _live_codes[self.pin] = code
+        from author_tasks import author_owner, report_aizb_code
+
+        if author_owner(self.pin) and code:
+            report_aizb_code(self.pin, code)
+
+    def assist_one(self, label: str, code: str) -> None:
+        if self.share_id and code == self.share_id:
+            print(f"助力 {label}：是自己，跳过")
+            self._note_author(label, "self", "是自己，跳过")
+            return
+        try:
+            status, message = self._help(code)
+        except (ApiError, H5stError) as exc:
+            if "火爆" in str(exc):
+                raise
+            print(f"助力 {label}：{exc}")
+            self._note_author(label, "fail", str(exc))
+            return
+        if status == "ok":
+            print(f"助力 {label}：已完成")
+        else:
+            print(f"助力 {label}：{message}")
+        self._note_author(label, status, message if status != "ok" else "已完成")
+
+    def _help(self, code: str) -> Tuple[str, str]:
+        data = self.call(
+            "jxzy_active_signHelp",
+            {
+                "source": "jxzy",
+                "craftId": self.craft_id,
+                "shareId": code,
+                "tttId": SHARE_TTT,
+            },
+            H5ST_HELP,
+        )
+        text = str(data.get("msg") or data.get("message") or "")
+        try:
+            number = int(data.get("code"))
+        except (TypeError, ValueError):
+            number = -1
+        if number == 0:
+            return "ok", "已完成"
+        if number == HELP_DONE or any(word in text for word in ("已经帮过", "已助力", "助力过")):
+            return "done", text or "您今天已经帮过这位好友啦"
+        if number == HELP_SELF or "自己" in text:
+            return "self", text or "无法为自己助力"
+        if any(word in text for word in ("上限", "足够", "已满", "次数已")):
+            return "full", text or "助力次数已满"
+        return "fail", text or str(data.get("code") or "失败")
+
+    def _note_author(self, label: str, status: str, reason: str) -> None:
+        if label != "作者":
+            return
+        from author_tasks import author_code, note_author_assist
+
+        note_author_assist("AI装备", self.pin, status, reason, code=author_code())
+
+
+def run_one(cookie: str, pin: str, code: str = "", label: str = "") -> None:
+    EquipSign(cookie, pin).run(code, label)
     LotteryClient(cookie).run()
 
 
 def main() -> None:
-    run_main(
-        run_account,
-        errors=(ValueError, ApiError, H5stError),
-        fail_type=ApiError,
-    )
+    notify("第一个号助力作者，其他的助力第一个号")
+    accounts = ready_accounts()
+    if not accounts:
+        raise NoAccounts()
+    failed = 0
+    total = len(accounts)
+    first_pin = accounts[0].pt_pin
+    missed_first = False
+    for index, profile in enumerate(accounts, 1):
+        name = profile.pt_pin
+        cookie = profile.cookie
+        if index > 1 and not missed_first and not _live_codes.get(first_pin):
+            print(f"第一个号 {first_pin} 没有邀请码，不助力它")
+            missed_first = True
+        from author_tasks import author_code, author_open
+
+        label = ""
+        code = ""
+        if author_open("AI装备", index == 1):
+            label, code = "作者", author_code()
+        elif index > 1 and first_pin != name:
+            code = _live_codes.get(first_pin, "")
+            label = first_pin
+        print(f"\n======== 账号{index}/{total}：{name} ========")
+        if code:
+            print(f"助力顺序：{label}")
+        try:
+            pool.begin_account()
+        except ProxyError as exc:
+            print(exc)
+            failed += 1
+            continue
+        with account_session(profile):
+            signed_in = check_login(cookie, index, name)
+            if signed_in is LOGIN_HOT:
+                continue
+            if not signed_in:
+                failed += 1
+                continue
+            ok = run_account(
+                name,
+                lambda cookie=cookie, name=name, code=code, label=label: run_one(cookie, name, code, label),
+                retry_reason="准备重试该账号",
+                errors=(ValueError, ApiError, H5stError),
+            )
+        if not ok:
+            failed += 1
+        if index < total:
+            time.sleep(3)
+    print(f"\n全部账号处理完毕，失败 {failed}/{total}")
+    if failed:
+        raise ApiError(f"{failed}/{total} 个账号失败")
 
 
 if __name__ == "__main__":

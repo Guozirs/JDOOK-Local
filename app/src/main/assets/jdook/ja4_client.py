@@ -291,9 +291,10 @@ def parse_jd_client(user_agent: str, os_version: str = "") -> Optional[dict]:
         return None
     kind = parts[1].lower()
     app = parts[2] if len(parts) > 2 else ""
-    if kind in ("iphone", "ios"):
-        platform, label = "ios", "iPhone"
-        found = re.search(r"iPhone OS (\d+)[_.](\d+)", user_agent or "")
+    if kind in ("iphone", "ios", "ipad"):
+        platform, label = "ios", "iPad" if kind == "ipad" else "iPhone"
+        # iPhone 是 CPU iPhone OS 18_5，iPad 是 CPU OS 15_8_8。
+        found = re.search(r"(?:iPhone OS|CPU OS) (\d+)[_.](\d+)", user_agent or "")
         if found:
             major, os_text = int(found.group(1)), f"{found.group(1)}.{found.group(2)}"
         else:
@@ -325,7 +326,7 @@ def unsupported_reason(user_agent: str, os_version: str = "") -> str:
     parsed = parse_jd_client(user_agent, os_version)
     if parsed is None:
         return (
-            "认不出是 iPhone 还是 android。适配需要 jdapp 开头的 UA，并且能看出系统版本。\n"
+            "认不出是 iPhone、iPad 还是 android。适配需要 jdapp 开头的 UA，并且能看出系统版本。\n"
             f"不适配的系统：{unsupported_systems()}"
         )
     if spec_for(user_agent, os_version) is not None:

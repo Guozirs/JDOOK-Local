@@ -2,7 +2,7 @@
 '''
 new Env('京东惊喜');
 35 4 * * * jd_jdjx.py
-版本：20261216
+版本：20261230
 '''
 """
 京东惊喜签到、浏览领豆，再按分享码助力。
@@ -15,7 +15,7 @@ babelChannel=ttt73 会自动签到。浏览任务先等倒计时，再完成，�
 助力码是签到查询 helpTask.shareId，分享链接上的参数是 sign_share_id。
 code=0 成功。3036 是今天已经帮过这位好友。
 第一个号先助力服务器下发的助力码，后面的号助力第一个号。不助力自己。
-助力码按这次运行记在内存里，不读不写缓存文件。只有 jd_60427e59ee594 取到自己的码后上报服务器。
+助力码按这次运行记在内存里，不读不写缓存文件。个人设置里的上报号取到自己的码后上报服务器。
 助力没成功也继续签到和浏览。
 
 完成、领奖和助力从惊喜页面里的浏览器发出。青龙需要 node、chromium、xvfb。
@@ -24,7 +24,6 @@ code=0 成功。3036 是今天已经帮过这位好友。
 
 import time
 from typing import Dict, Tuple
-from urllib.parse import unquote
 
 from proxy_pool import ProxyError, pool
 from account_common import (
@@ -55,7 +54,6 @@ BROWSE_TYPES = {2, 3}
 SHARE_TTT = "ttt433"
 H5ST_HELP = "f85a9"
 HELP_DONE = 3036
-AUTHOR_PIN = "jd_60427e59ee594"
 
 _live_codes: Dict[str, str] = {}
 
@@ -91,9 +89,9 @@ class Surprise(JxzyActivity):
         self.share_id = code
         if code:
             _live_codes[self.pin] = code
-        from author_tasks import report_jx_code
+        from author_tasks import author_owner, report_jx_code
 
-        if unquote(self.pin).strip() == AUTHOR_PIN and code:
+        if author_owner(self.pin) and code:
             report_jx_code(self.pin, code)
 
     def assist_one(self, label: str, code: str) -> None:

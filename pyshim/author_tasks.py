@@ -129,6 +129,42 @@ def report_sssp_code(pin, code):
     return None
 
 
+def report_aizb_code(pin, code):
+    return None
+
+
+def report_jyzs_code(pin, code):
+    return None
+
+
+def report_jjg_code(pin, code):
+    return None
+
+
+def report_ppes_code(pin, code):
+    return None
+
+
+def report_fzms_code(pin, code):
+    return None
+
+
+def report_lsxd_code(pin, code):
+    return None
+
+
+def report_lsgc_code(pin, code):
+    return None
+
+
+def report_jddn_code(pin, code):
+    return None
+
+
+def report_jzcd_code(pin, code):
+    return None
+
+
 # Kept so any external caller importing these helpers still loads cleanly.
 __all__ = [
     "DEBUG_TASKS",
@@ -152,4 +188,13 @@ __all__ = [
     "report_sjg_code",
     "report_jx_code",
     "report_sssp_code",
+    "report_aizb_code",
+    "report_jyzs_code",
+    "report_jjg_code",
+    "report_ppes_code",
+    "report_fzms_code",
+    "report_lsxd_code",
+    "report_lsgc_code",
+    "report_jddn_code",
+    "report_jzcd_code",
 ]

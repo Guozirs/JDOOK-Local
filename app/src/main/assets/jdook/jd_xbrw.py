@@ -2,7 +2,7 @@
 '''
 new Env('线报任务');
 42 8 * * * jd_xbrw.py
-版本：20261229
+版本：20261230
 '''
 """
 线报任务。短链打开后认落地页，再按活动去做。
@@ -31,6 +31,10 @@ new Env('线报任务');
    店铺页点关注有礼后走这一条，关注和领奖一起做。
    body 带 shopId、venderId、activityId。
    followCode 为 F10000 或 F0402，且 giftCode 为 200，才算领到。
+3. 取关    followShop
+   body 带 shopId、follow=false，取消关注当前店铺。
+   进入页面时如果已经关注，先取关再重新进店。
+   领取成功或失败后都要取关。result.code 为 0 才算取关成功。这条不签 h5st。
 
 直播间抽奖：
 1. 编号    XBRW_LOTTERY_API 返回 lotteryId。只收 live-beanCoupon 的豆券抽奖。
@@ -39,7 +43,7 @@ new Env('线报任务');
    rewardType 是 3 或 13 时按面板上的 rewardValue 计京豆。优惠券不计入。
    已参与、粉丝等级不够、还要邀请好友的场次不抽。
 
-已经关注过的号直接领。已经领过、没有礼包或活动结束只打印原因。
+进入店铺时如果已经关注，先取关再重新进店。已经领过、没有礼包或活动结束只打印原因。领取成功或失败后都取关当前店铺。
 店铺楼层里的「火爆热卖」不是活动火爆，不换代理。
 只累计 prizeType 为 4 的京豆。签名和请求都从对应页面里的浏览器发出。
 青龙需要 node、chromium、xvfb。浏览器路径用 FARM_BROWSER。
@@ -650,33 +654,53 @@ class TipClient(InteractClient):
             },
         )
 
+    def unfollow(self) -> None:
+        try:
+            data = self.call("followShop", {"shopId": self.shop.shop_id, "follow": False})
+        except (ApiError, H5stError) as exc:
+            if "火爆" in str(exc):
+                raise
+            print(f"取关 店铺：{exc}")
+            return
+        result = payload_of(data)
+        code = str(result.get("code") if result.get("code") is not None else data.get("code") or "")
+        note = message_of(data)
+        if code in {"0", "0.0"} or any(mark in note for mark in ("已取消", "取消成功", "未关注")):
+            print_gain("取关 店铺", 0)
+            return
+        print(f"取关 店铺：{note or '取消失败'}")
+
     def run_shop(self, shop: Shop) -> None:
         self.use_shop(shop)
         print(f"店铺 {shop.shop_id}")
-        info = self.activity()
-        bag = gift_bag(info)
-        if not claimable(bag):
-            print(f"关注有礼：{no_gift_note(info)}")
-            return
-        activity_id = str(bag.get("activityId") or "").strip()
-        gifts = bag.get("shopGifts") if isinstance(bag.get("shopGifts"), list) else []
-        beans = bean_count(gifts)
-        followed = bool(info.get("followed"))
-        if followed:
-            print("关注：已完成")
-        data = self.claim(activity_id)
-        result = payload_of(data)
-        follow_code = str(result.get("followCode") or "")
-        gift_code = str(result.get("giftCode") or "")
-        note = message_of(data)
-        if follow_code in CLAIM_OK and gift_code == "200":
-            self.beans += beans
-            print_gain("关注有礼", beans)
-            return
-        if already_claimed(note):
-            print(f"关注有礼：{note}")
-            return
-        print(f"关注有礼：{note or '领取失败'}")
+        try:
+            info = self.activity()
+            if bool(info.get("followed")):
+                self.unfollow()
+                self.use_shop(shop)
+                info = self.activity()
+            bag = gift_bag(info)
+            if not claimable(bag):
+                print(f"关注有礼：{no_gift_note(info)}")
+                return
+            activity_id = str(bag.get("activityId") or "").strip()
+            gifts = bag.get("shopGifts") if isinstance(bag.get("shopGifts"), list) else []
+            beans = bean_count(gifts)
+            data = self.claim(activity_id)
+            result = payload_of(data)
+            follow_code = str(result.get("followCode") or "")
+            gift_code = str(result.get("giftCode") or "")
+            note = message_of(data)
+            if follow_code in CLAIM_OK and gift_code == "200":
+                self.beans += beans
+                print_gain("关注有礼", beans)
+                return
+            if already_claimed(note):
+                print(f"关注有礼：{note}")
+                return
+            print(f"关注有礼：{note or '领取失败'}")
+        finally:
+            self.unfollow()
 
     def panel(self, live_id: str, lottery_id: str) -> Dict[str, Any]:
         data = self.lottery_call(

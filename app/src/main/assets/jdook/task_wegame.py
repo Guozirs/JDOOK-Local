@@ -33,7 +33,8 @@ def wegame_call(
     body: Dict[str, Any],
 ) -> Dict[str, Any]:
     require_wg_token(account.profile)
-    client = "ios" if "iphone" in account.user_agent.lower() or account.profile.d_brand.lower() == "iphone" else "android"
+    ua = account.user_agent.lower()
+    client = "ios" if "iphone" in ua or "ipad" in ua or account.profile.d_brand.lower() == "iphone" else "android"
     profile = account.profile
 
     def build(body_text: str, t: str, h5st: str) -> Dict[str, str]:

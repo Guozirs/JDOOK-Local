@@ -2,7 +2,7 @@
  {
   "file": "jd_aizb.py",
   "name": "AI装备",
-  "ver": "20261119",
+  "ver": "20261230",
   "group": "bean"
  },
  {
@@ -38,7 +38,7 @@
  {
   "file": "jd_fzms.py",
   "name": "服装美饰",
-  "ver": "20261213",
+  "ver": "20261230",
   "group": "bean"
  },
  {
@@ -66,6 +66,12 @@
   "group": "bean"
  },
  {
+  "file": "jd_jddn.py",
+  "name": "京东电脑",
+  "ver": "20261230",
+  "group": "bean"
+ },
+ {
   "file": "jd_jdfw.py",
   "name": "京东服务",
   "ver": "20261115",
@@ -74,7 +80,7 @@
  {
   "file": "jd_jdjx.py",
   "name": "京东惊喜",
-  "ver": "20261216",
+  "ver": "20261230",
   "group": "bean"
  },
  {
@@ -122,7 +128,7 @@
  {
   "file": "jd_jjg.py",
   "name": "家居馆",
-  "ver": "20261119",
+  "ver": "20261230",
   "group": "bean"
  },
  {
@@ -158,7 +164,13 @@
  {
   "file": "jd_jyzs.py",
   "name": "交易指数",
-  "ver": "20261115",
+  "ver": "20261230",
+  "group": "bean"
+ },
+ {
+  "file": "jd_jzcd.py",
+  "name": "减重抽豆",
+  "ver": "20261230",
   "group": "bean"
  },
  {
@@ -186,9 +198,15 @@
   "group": "bean"
  },
  {
+  "file": "jd_lsgc.py",
+  "name": "零食广场",
+  "ver": "20261230",
+  "group": "bean"
+ },
+ {
   "file": "jd_lsxd.py",
   "name": "零散小豆",
-  "ver": "20261207",
+  "ver": "20261230",
   "group": "bean"
  },
  {
@@ -224,7 +242,7 @@
  {
   "file": "jd_ppes.py",
   "name": "拍拍二手自营",
-  "ver": "20261203",
+  "ver": "20261230",
   "group": "bean"
  },
  {
@@ -260,7 +278,7 @@
  {
   "file": "jd_sjg.py",
   "name": "手机馆",
-  "ver": "20261206",
+  "ver": "20261230",
   "group": "bean"
  },
  {
@@ -300,6 +318,12 @@
   "group": "bean"
  },
  {
+  "file": "jd_wjc.py",
+  "name": "五金城",
+  "ver": "20261225",
+  "group": "bean"
+ },
+ {
   "file": "jd_wmjq.py",
   "name": "外卖抢金券",
   "ver": "20261115",
@@ -314,7 +338,7 @@
  {
   "file": "jd_xbrw.py",
   "name": "线报任务",
-  "ver": "20261229",
+  "ver": "20261230",
   "group": "bean"
  },
  {
@@ -338,7 +362,7 @@
  {
   "file": "jd_yjwc.py",
   "name": "一键完成",
-  "ver": "20261224",
+  "ver": "20261230",
   "group": "oneclick"
  },
  {
