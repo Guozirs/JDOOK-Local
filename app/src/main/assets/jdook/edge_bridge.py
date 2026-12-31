@@ -145,11 +145,36 @@ class EdgeBridge:
     def open_page(self, url: str, wait: int = 2000) -> None:
         _ask({"op": "open", "url": url, "wait": wait})
 
-    def listen(self, url: str, match: str, cookie: str, wait: int = 10000) -> Dict[str, Any]:
-        return _ask({"op": "listen", "url": url, "match": match, "cookie": cookie, "wait": wait})
+    def listen(
+        self,
+        url: str,
+        match: str,
+        cookie: str,
+        wait: int = 10000,
+        method: str = "",
+    ) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {"op": "listen", "url": url, "match": match, "cookie": cookie, "wait": wait}
+        if method:
+            payload["method"] = method
+        return _ask(payload)
 
-    def sniff(self, url: str, cookie: str, wait: int = 6000) -> List[Dict[str, Any]]:
-        rows = _ask({"op": "sniff", "url": url, "cookie": cookie, "wait": wait}).get("rows") or []
+    def sniff(
+        self,
+        url: str,
+        cookie: str,
+        wait: int = 6000,
+        match: str = "",
+        method: str = "",
+        limit: int = 40,
+        body: int = 40000,
+        req: bool = True,
+    ) -> List[Dict[str, Any]]:
+        payload: Dict[str, Any] = {"op": "sniff", "url": url, "cookie": cookie, "wait": wait, "limit": limit, "body": body, "req": req}
+        if match:
+            payload["match"] = match
+        if method:
+            payload["method"] = method
+        rows = _ask(payload).get("rows") or []
         return rows if isinstance(rows, list) else []
 
     def page_info(self) -> Dict[str, Any]:
