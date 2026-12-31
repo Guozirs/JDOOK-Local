@@ -89,6 +89,10 @@ public class MainActivity extends Activity {
     private final StringBuilder logBuf = new StringBuilder();
     private final StringBuilder pendingLog = new StringBuilder();
     private boolean logFlushPosted = false;
+    private volatile boolean uiVisible = true;
+    private boolean logDirty = false;
+    private static final int LOG_MAX_CHARS = 60000;
+    private static final int LOG_KEEP_CHARS = 45000;
 
     private LinearLayout accountsListLayout;
     private TextView accountsHint;
@@ -123,6 +127,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        uiVisible = true;
         WebEngine.init(this);
         XposedManager.init(this);
         XposedManager.setChangeListener(() -> ui.post(this::refreshModuleStatus));
@@ -133,6 +138,13 @@ public class MainActivity extends Activity {
             pendingApk = null;
             ui.postDelayed(() -> installDownloaded(path), 400);
         }
+        if (currentTab == 1 && logDirty) renderLog();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        uiVisible = false;
     }
 
     private void refreshModuleStatus() {
@@ -394,6 +406,7 @@ public class MainActivity extends Activity {
         clearLog.setMinWidth(0);
         clearLog.setOnClickListener(v -> {
             logBuf.setLength(0);
+            logDirty = false;
             logView.setText("");
         });
         logHead.addView(clearLog);
@@ -560,6 +573,7 @@ public class MainActivity extends Activity {
             tabBtns[i].setBackground(roundBg(i == idx ? TAB_ON : TAB_OFF, 8));
             tabBtns[i].setTypeface(i == idx ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         }
+        if (idx == 1 && logDirty) renderLog();
         if (idx == 3) {
             loadEarnings();
             refreshAccounts();
@@ -831,7 +845,7 @@ public class MainActivity extends Activity {
 
     public class UiBridge {
         public void onLine(String line) {
-            ui.post(() -> appendLog(line));
+            appendLog(line);
         }
 
         public void onTaskStart(String file, String name) {
@@ -1040,31 +1054,40 @@ public class MainActivity extends Activity {
 
     private void appendLog(String line) {
         if (line == null) return;
+        boolean schedule = false;
         synchronized (pendingLog) {
             pendingLog.append(line).append('\n');
+            if (!logFlushPosted) {
+                logFlushPosted = true;
+                schedule = true;
+            }
         }
-        if (!logFlushPosted) {
-            logFlushPosted = true;
-            ui.postDelayed(this::flushLog, 80);
-        }
+        if (schedule) ui.postDelayed(this::flushLog, 150);
     }
 
     private void flushLog() {
-        logFlushPosted = false;
         String chunk;
         synchronized (pendingLog) {
+            logFlushPosted = false;
             chunk = pendingLog.toString();
             pendingLog.setLength(0);
         }
         if (chunk.isEmpty()) return;
-        boolean follow = logAutoScroll || isLogAtBottom();
         logBuf.append(chunk);
-        if (logBuf.length() > 160000) {
-            int cut = logBuf.length() - 140000;
+        if (logBuf.length() > LOG_MAX_CHARS) {
+            int cut = logBuf.length() - LOG_KEEP_CHARS;
             logBuf.delete(0, cut);
         }
+        logDirty = true;
+        if (uiVisible && currentTab == 1) renderLog();
+    }
+
+    private void renderLog() {
+        if (logView == null) return;
+        boolean follow = logAutoScroll || isLogAtBottom();
+        logDirty = false;
         logView.setText(logBuf.toString());
-        if (follow) {
+        if (follow && logScroll != null) {
             logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
         }
     }

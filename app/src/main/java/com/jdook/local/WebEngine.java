@@ -7,6 +7,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
@@ -22,6 +23,7 @@ import androidx.webkit.WebViewFeature;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -52,6 +54,13 @@ public final class WebEngine {
     private static volatile String currentUa = "";
     private static volatile boolean loading = false;
     private static volatile int finishCount = 0;
+    private static WeakReference<Activity> hostActivity = null;
+    private static volatile boolean active = false;
+    private static volatile boolean paused = false;
+    private static volatile long lastActiveAt = 0L;
+    private static final long IDLE_PAUSE_MS = 10000L;
+    private static final long IDLE_RELEASE_MS = 180000L;
+    private static final Runnable IDLE_CHECK = WebEngine::idleCheck;
     private static final ConcurrentHashMap<String, CompletableFuture<String>> pending = new ConcurrentHashMap<>();
     private static final AtomicInteger seq = new AtomicInteger(0);
     private static final Set<String> COOKIE_URLS = new HashSet<>(Arrays.asList(
@@ -71,7 +80,7 @@ public final class WebEngine {
 
     // ------------------------------------------------------------------ setup
 
-    /** Called from Activity.onCreate/onResume on the UI thread. */
+    /** Called from Activity.onCreate/onResume on the UI thread. The WebView is created lazily on first use. */
     public static void init(Activity activity) {
         if (activity == null) return;
         if (Looper.myLooper() != Looper.getMainLooper()) {
@@ -80,9 +89,9 @@ public final class WebEngine {
         }
         app = activity.getApplicationContext();
         if (main == null) main = new Handler(Looper.getMainLooper());
-        WebView wv = ensureWebViewOnMain();
-        attach(activity, wv);
+        hostActivity = new WeakReference<>(activity);
         host = new LoadedHost(activity);
+        if (webView != null) attach(activity, webView);
     }
 
     private static void attach(Activity activity, WebView wv) {
@@ -182,7 +191,97 @@ public final class WebEngine {
             }
         });
         webView = wv;
+        paused = false;
+        Activity act = hostActivity == null ? null : hostActivity.get();
+        if (act != null && !act.isDestroyed() && !act.isFinishing()) {
+            attach(act, wv);
+        }
         return wv;
+    }
+
+    private static void resumeEngine() throws Exception {
+        if (webView == null) {
+            paused = false;
+            return;
+        }
+        if (!paused) return;
+        runOnMainSync(() -> {
+            WebView wv = webView;
+            if (wv == null) {
+                paused = false;
+                return;
+            }
+            try {
+                wv.setVisibility(View.VISIBLE);
+                wv.onResume();
+            } catch (Throwable t) {
+                Log.w(TAG, "resume failed", t);
+            }
+            paused = false;
+        }, 3000);
+    }
+
+    private static void scheduleIdle() {
+        Handler h = main;
+        if (h == null) return;
+        h.removeCallbacks(IDLE_CHECK);
+        h.postDelayed(IDLE_CHECK, IDLE_PAUSE_MS);
+    }
+
+    private static void idleCheck() {
+        if (active) return;
+        WebView wv = webView;
+        if (wv == null) return;
+        long idle = System.currentTimeMillis() - lastActiveAt;
+        if (idle < IDLE_PAUSE_MS) {
+            scheduleIdle();
+            return;
+        }
+        if (!paused) {
+            try {
+                wv.onPause();
+            } catch (Throwable t) {
+                Log.w(TAG, "idle pause failed", t);
+            }
+            try {
+                wv.setVisibility(View.INVISIBLE);
+            } catch (Throwable ignored) {
+            }
+            paused = true;
+        }
+        if (idle >= IDLE_RELEASE_MS) {
+            releaseWebViewOnMain();
+        } else if (main != null) {
+            main.postDelayed(IDLE_CHECK, Math.max(1000L, IDLE_RELEASE_MS - idle));
+        }
+    }
+
+    private static void releaseWebViewOnMain() {
+        if (active) return;
+        WebView wv = webView;
+        webView = null;
+        paused = false;
+        loading = false;
+        if (wv == null) return;
+        try {
+            wv.stopLoading();
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (wv.getParent() instanceof ViewGroup) {
+                ((ViewGroup) wv.getParent()).removeView(wv);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            CookieManager.getInstance().flush();
+        } catch (Throwable ignored) {
+        }
+        try {
+            wv.destroy();
+        } catch (Throwable t) {
+            Log.w(TAG, "idle release failed", t);
+        }
     }
 
     public static final class Bridge {
@@ -216,7 +315,10 @@ public final class WebEngine {
     public static String ask(String jsonText) {
         synchronized (LOCK) {
             JSONObject err = new JSONObject();
+            active = true;
+            if (main != null) main.removeCallbacks(IDLE_CHECK);
             try {
+                resumeEngine();
                 ensureReady();
                 JSONObject req = new JSONObject(jsonText);
                 String op = req.optString("op", "sign");
@@ -243,6 +345,10 @@ public final class WebEngine {
                     return "{\"error\":\"engine error\"}";
                 }
                 return err.toString();
+            } finally {
+                active = false;
+                lastActiveAt = System.currentTimeMillis();
+                scheduleIdle();
             }
         }
     }
