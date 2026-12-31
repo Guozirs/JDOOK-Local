@@ -574,6 +574,85 @@ def _cookie_env() -> str:
     return "&".join(items)
 
 
+_PARAM_LABELS = (
+    ("pt_key", "pt_key（登录凭证）", True),
+    ("pt_pin", "pt_pin（账号）", False),
+    ("nickname", "昵称", False),
+    ("user_agent", "User-Agent", False),
+    ("eid_token", "x-api-eid-token", False),
+    ("wg_token", "wg-sdk-token", False),
+    ("uuid", "uuid", False),
+    ("openudid", "openudid", False),
+    ("d_brand", "设备品牌", False),
+    ("d_model", "设备型号", False),
+    ("os_version", "系统版本", False),
+    ("build", "构建号 build", False),
+    ("screen", "屏幕分辨率", False),
+    ("client_version", "客户端版本", False),
+    ("partner", "渠道 partner", False),
+    ("area", "地区编码 area", False),
+    ("longitude", "经度", False),
+    ("latitude", "纬度", False),
+    ("network_type", "网络类型", False),
+    ("platform", "平台", False),
+    ("lang", "语言", False),
+    ("tttparams", "tttparams", False),
+    ("extra", "extra（附加参数）", False),
+    ("verified", "校验状态", False),
+    ("verified_at", "校验时间", False),
+    ("pt_key_at", "pt_key 抓取时间", False),
+    ("union_id", "union_id", False),
+)
+
+
+def account_params(pin: str) -> str:
+    pin = str(pin or "").strip()
+    meta = None
+    for item in _load_accounts():
+        if str(item.get("pin") or "") == pin:
+            meta = item
+            break
+    if meta is None:
+        return json.dumps({"ok": False, "pin": pin, "message": "账号不存在"}, ensure_ascii=False)
+    ac = _ac()
+    try:
+        prof = ac.load_profile(pin)
+    except Exception:
+        prof = None
+    if prof is None:
+        return json.dumps({"ok": False, "pin": pin, "message": "缺少设备缓存，请重新导入 Cookie"}, ensure_ascii=False)
+    _ensure_profile_fields(prof)
+    data = prof.to_dict()
+    items = []
+    seen = set()
+    for key, label, sensitive in _PARAM_LABELS:
+        seen.add(key)
+        items.append({
+            "key": key,
+            "label": label,
+            "value": str(data.get(key) or ""),
+            "sensitive": sensitive,
+        })
+    for key, value in data.items():
+        if key in seen:
+            continue
+        items.append({"key": key, "label": key, "value": str(value or ""), "sensitive": False})
+    return json.dumps({
+        "ok": True,
+        "pin": pin,
+        "enabled": bool(meta.get("enabled", True)),
+        "added_at": int(meta.get("added_at") or 0),
+        "updated_at": int(meta.get("updated_at") or 0),
+        "has_wg": _wg_ok(prof.wg_token),
+        "has_eid": _eid_ok(prof.eid_token),
+        "missing": prof.missing(),
+        "cookie": prof.cookie,
+        "fields": data,
+        "items": items,
+        "json": json.dumps(data, ensure_ascii=False, indent=2),
+    }, ensure_ascii=False)
+
+
 # --------------------------------------------------------------------- task running
 
 class _LineTap(io.TextIOBase):

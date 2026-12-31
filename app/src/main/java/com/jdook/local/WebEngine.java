@@ -288,6 +288,11 @@ public final class WebEngine {
         } catch (Throwable ignored) {
         }
         try {
+            wv.clearCache(true);
+        } catch (Throwable t) {
+            Log.w(TAG, "idle clearCache failed", t);
+        }
+        try {
             wv.destroy();
         } catch (Throwable t) {
             Log.w(TAG, "idle release failed", t);

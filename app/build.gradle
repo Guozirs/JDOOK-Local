@@ -1,18 +1,19 @@
 plugins {
     id "com.android.application"
     id "com.chaquo.python"
+    id "org.jetbrains.kotlin.plugin.compose"
 }
 
 android {
     namespace "com.jdook.local"
-    compileSdk 37
+    compileSdkVersion "android-37.2"
 
     defaultConfig {
         applicationId "com.jdook.local"
         minSdk 26
         targetSdk 36
-        versionCode 11
-        versionName "1.2.8"
+        versionCode 12
+        versionName "1.3.0"
         ndk {
             abiFilters "arm64-v8a"
         }
@@ -37,7 +38,9 @@ android {
 
     buildTypes {
         release {
-            minifyEnabled false
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
             if (signingConfigs.release.storeFile != null) {
                 signingConfig signingConfigs.release
             }
@@ -76,6 +79,10 @@ chaquopy {
 
 dependencies {
     implementation "androidx.webkit:webkit:1.12.1"
+    implementation "androidx.activity:activity-compose:1.13.1"
+    implementation "top.yukonga.miuix.kmp:miuix-ui-android:0.9.5-rc08"
+    implementation "top.yukonga.miuix.kmp:miuix-preference-android:0.9.5-rc08"
+    implementation "top.yukonga.miuix.kmp:miuix-icons-symbol-android:0.9.5-rc08"
     implementation "androidx.core:core:1.13.1"
     // libxposed API 102 (official artifacts from Maven Central)
     compileOnly "io.github.libxposed:api:102.0.0"
