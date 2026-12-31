@@ -13,6 +13,7 @@ data class AccountRow(
     val message: String,
     val missing: List<String>,
     val hasWg: Boolean,
+    val hasLoc: Boolean = false,
     val enabled: Boolean,
 )
 
@@ -195,6 +196,7 @@ class AppState {
                         message = o.optString("message"),
                         missing = missing,
                         hasWg = o.optBoolean("has_wg", false),
+                        hasLoc = o.optBoolean("has_loc", false),
                         enabled = o.optBoolean("enabled", true),
                     )
                 )

@@ -44,25 +44,32 @@ public class CookieReceiver extends android.content.BroadcastReceiver {
         }
         if (cookie == null || !cookie.contains("pt_key=") || !cookie.contains("pt_pin=")) return;
         final PendingResult pending = goAsync();
-        importAsync(context, cookie, intent.getStringExtra("wg_token"), () -> {
+        importAsync(context, cookie, intent.getStringExtra("wg_token"), intent.getStringExtra("tttparams"),
+                intent.getStringExtra("loc"), () -> {
             try {
                 pending.finish();
             } catch (Throwable ignored) {}
         });
     }
 
-    /** Imports one captured cookie (with optional wg-sdk-token) off the main thread. */
-    static void importAsync(Context context, String cookie, String wgRaw, Runnable onDone) {
+    /** Imports one captured cookie (with optional wg-sdk-token / tttparams) off the main thread. */
+    static void importAsync(Context context, String cookie, String wgRaw, String tttRaw, String locRaw, Runnable onDone) {
         if (context == null || cookie == null) {
             if (onDone != null) onDone.run();
             return;
         }
         String wg = wgRaw == null ? null : wgRaw.trim();
         if (wg != null && (!wg.startsWith("jdd01") || wg.length() < 100 || wg.length() > 600)) wg = null;
+        String ttt = tttRaw == null ? null : tttRaw.trim();
+        if (ttt != null && (ttt.length() < 30 || ttt.length() > 4000)) ttt = null;
+        String loc = locRaw == null ? null : locRaw.trim();
+        if (loc != null && !loc.matches("\\d{1,4}(?:_\\d{1,7}){2,3}\\|-?\\d{1,3}\\.\\d+\\|-?\\d{1,3}\\.\\d+")) loc = null;
         final boolean hasWg = wg != null;
         JSONObject extras = new JSONObject();
         try {
             if (hasWg) extras.put("wg_token", wg);
+            if (ttt != null) extras.put("tttparams", ttt);
+            if (loc != null) extras.put("loc", loc);
         } catch (Throwable ignored) {}
         final String extrasJson = extras.toString();
         final Context appCtx = context.getApplicationContext();
@@ -78,15 +85,23 @@ public class CookieReceiver extends android.content.BroadcastReceiver {
                 if (results != null && results.length() > 0) {
                     final StringBuilder pins = new StringBuilder();
                     boolean okAny = false;
+                    boolean locAny = false;
                     for (int i = 0; i < results.length(); i++) {
                         JSONObject r = results.optJSONObject(i);
                         if (r == null) continue;
                         if (pins.length() > 0) pins.append("、");
                         pins.append(r.optString("pin"));
                         if (r.optBoolean("ok")) okAny = true;
+                        if (r.optBoolean("has_loc")) locAny = true;
+                    }
+                    StringBuilder tags = new StringBuilder();
+                    if (hasWg) tags.append("含 wg-sdk-token");
+                    if (locAny) {
+                        if (tags.length() > 0) tags.append("、");
+                        tags.append("含定位");
                     }
                     final String text = "JDOOK 已同步京东账号：" + pins
-                            + (hasWg ? "（含 wg-sdk-token）" : "")
+                            + (tags.length() > 0 ? "（" + tags + "）" : "")
                             + (okAny ? "" : "（设备令牌将在打开应用后获取）");
                     main.post(() -> Toast.makeText(appCtx, text, Toast.LENGTH_LONG).show());
                 }

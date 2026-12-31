@@ -2,7 +2,7 @@
  "base": "app/src/main/assets/",
  "files": {
   "jdook/CommonUtils.py": "ec183e3470067642dc1994a14db095bf71350379dfb95b1265cc693f974c9cd2",
-  "jdook/account_common.py": "b1602f5d4e2cda47f399a317f3a4744e7bb735485ad04b53921a7371c6e16085",
+  "jdook/account_common.py": "b4f092c915a1320fcf2ba805ce6db957f487fe913073979752acaa439e869304",
   "jdook/aesbox.py": "fae611a9878cbb7086c7f818aae89880964a3ce3c21d043d0194e7405fbc6ed4",
   "jdook/author_box.py": "bbd97eda4ba41e9ab4b40c3f6afb3d159a7dc20dcb05e2ab53f48ef9aa4a463f",
   "jdook/author_tasks.py": "6a70dccc6ccde6d2ca4f92686d1fb6b4fc82b85bab187af61755024c1a0bc27f",
@@ -96,5 +96,5 @@
   "tasks.json": "7303c86ed589035ebecda1c3df61d3173f9e096ddb41db2f60d07ee0745fece3"
  },
  "repo": "Guozirs/JDOOK-Local",
- "version": "1.0.6"
+ "version": "1.0.7"
 }

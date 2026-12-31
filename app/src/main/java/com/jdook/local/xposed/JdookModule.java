@@ -44,11 +44,24 @@ public class JdookModule extends XposedModule {
     private static final Pattern PT_PIN = Pattern.compile("(?:^|;\\s*)pt_pin=([^;]+)");
     /** wg-sdk-token: jdd01 prefix, 100+ chars. Same family as x-api-eid-token. */
     private static final Pattern WG_TOKEN = Pattern.compile("jdd01[A-Za-z0-9_\\-+/=%]{80,600}");
+    /** tttparams travels as a base64 blob on api.m.jd.com queries / Referer headers. */
+    private static final Pattern TTT_PARAM = Pattern.compile("tttparams=([^&#\\s\"'<>]{24,})");
+    private static final Pattern AREA_VALUE = Pattern.compile("\\d{1,4}(?:_\\d{1,7}){2,3}");
+    private static final Pattern COORD_VALUE = Pattern.compile("-?\\d{1,3}\\.\\d+");
 
     private volatile Context appContext;
     private volatile Handler main;
     private volatile String lastSynced = "";
     private volatile String lastWg = "";
+    private volatile String lastTtt = "";
+    private volatile String lastTttSig = "";
+    private volatile String lastArea = "";
+    private volatile String lastLng = "";
+    private volatile String lastLat = "";
+    private volatile long lastLocReadAt = 0L;
+    private volatile long lastLocAcceptedAt = 0L;
+    private volatile boolean haveStrongLoc = false;
+    private volatile boolean sampleLogged = false;
     private volatile long lastCheckAt = 0L;
     private volatile boolean cookieHookTried = false;
     private volatile ClassLoader hostLoader;
@@ -262,8 +275,84 @@ public class JdookModule extends XposedModule {
     /** Same (name, value) filter used by every container hook below. */
     private void checkPair(Object n, Object v) {
         try {
-            if (n instanceof String && v instanceof String && isWgKey((String) n)) {
-                onWgCandidate((String) v);
+            if (!(n instanceof String) || !(v instanceof String)) return;
+            String name = ((String) n).trim();
+            String value = ((String) v).trim();
+            if (isWgKey(name)) {
+                onWgCandidate(value);
+                return;
+            }
+            onLocationField(name, value);
+        } catch (Throwable ignored) {}
+    }
+
+    // The location triple (area code + real lng/lat) is kept in the JD app's own location /
+    // gateway containers around every request. Those maps and JSON bodies all pass through
+    // the generic sink hooks below, so collect the three fields wherever they show up.
+    private void onLocationField(String name, String value) {
+        if (value == null || value.isEmpty() || value.length() > 64) return;
+        String key = name.toLowerCase();
+        if (key.equals("area") || key.equals("gps_area") || key.equals("un_area")
+                || key.equals("lbsarea") || key.equals("areacode") || key.equals("currentarea")
+                || key.equals("jd_area") || key.equals("lbs_area")) {
+            if (!AREA_VALUE.matcher(value).matches() || value.equals(lastArea)) return;
+            lastArea = value;
+            maybeLocation();
+            return;
+        }
+        if (key.equals("lng") || key.equals("longitude") || key.equals("geolng")
+                || key.equals("gclng") || key.equals("realtimelng") || key.equals("realtimelongitude")) {
+            if (!COORD_VALUE.matcher(value).matches() || value.equals(lastLng)) return;
+            lastLng = value;
+            maybeLocation();
+            return;
+        }
+        if (key.equals("lat") || key.equals("latitude") || key.equals("geolat")
+                || key.equals("gclat") || key.equals("realtimelat") || key.equals("realtimelatitude")) {
+            if (!COORD_VALUE.matcher(value).matches() || value.equals(lastLat)) return;
+            lastLat = value;
+            maybeLocation();
+        }
+    }
+
+    private void maybeLocation() {
+        if (lastArea.isEmpty() || lastLng.isEmpty() || lastLat.isEmpty()) return;
+        onLocationCandidate(lastTtt, lastArea + "|" + lastLng + "|" + lastLat, false);
+    }
+
+    private void useLocationObject(Object loc) {
+        if (loc == null) return;
+        try {
+            Class<?> c = loc.getClass();
+            double lng = ((Number) c.getMethod("getLongitude").invoke(loc)).doubleValue();
+            double lat = ((Number) c.getMethod("getLatitude").invoke(loc)).doubleValue();
+            String lngStr = String.format(java.util.Locale.US, "%.6f", lng);
+            String latStr = String.format(java.util.Locale.US, "%.6f", lat);
+            if (COORD_VALUE.matcher(lngStr).matches() && COORD_VALUE.matcher(latStr).matches()
+                    && !(lng == 0.0 && lat == 0.0)) {
+                if (!lngStr.equals(lastLng)) lastLng = lngStr;
+                if (!latStr.equals(lastLat)) lastLat = latStr;
+                if (!lastArea.isEmpty()) {
+                    onLocationCandidate(lastTtt, lastArea + "|" + lngStr + "|" + latStr, true);
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void readLocation() {
+        final Context ctx = appContext;
+        if (ctx == null) return;
+        long now = System.currentTimeMillis();
+        if (now - lastLocReadAt < 15000L) return;
+        lastLocReadAt = now;
+        try {
+            Object lm = ctx.getSystemService(Context.LOCATION_SERVICE);
+            if (lm == null) return;
+            Method getLast = lm.getClass().getMethod("getLastKnownLocation", String.class);
+            for (String provider : new String[]{"fused", "gps", "network", "passive"}) {
+                try {
+                    useLocationObject(getLast.invoke(lm, provider));
+                } catch (Throwable ignored) {}
             }
         } catch (Throwable ignored) {}
     }
@@ -481,14 +570,21 @@ public class JdookModule extends XposedModule {
             Object url = rc.getMethod("url").invoke(request);
             String u = String.valueOf(url);
             if (u == null || !(u.contains("jd.com") || u.contains("jingdong"))) return;
+            if (!sampleLogged && u.contains("api.m.jd.com")) {
+                sampleLogged = true;
+                try {
+                    log(4, null, TAG + "sample api request len=" + u.length() + " head=" + u.substring(0, Math.min(160, u.length())));
+                } catch (Throwable ignored) {}
+            }
+            scanTraffic(u);
             try {
                 Object headers = rc.getMethod("headers").invoke(request);
-                if (headers != null) scanTextForWg(String.valueOf(headers));
+                if (headers != null) scanTraffic(String.valueOf(headers));
             } catch (Throwable ignored) {}
             Object body = rc.getMethod("body").invoke(request);
             if (body == null) return;
             if (body.getClass().getName().endsWith("FormBody")) {
-                scanTextForWg(String.valueOf(body));
+                scanTraffic(String.valueOf(body));
                 return;
             }
             try {
@@ -498,7 +594,7 @@ public class JdookModule extends XposedModule {
                 Method writeTo = body.getClass().getMethod("writeTo", sinkCls);
                 writeTo.invoke(body, buf);
                 Object text = bufCls.getMethod("readUtf8").invoke(buf);
-                if (text instanceof String) scanTextForWg((String) text);
+                if (text instanceof String) scanTraffic((String) text);
             } catch (Throwable ignored) {}
         } catch (Throwable ignored) {}
     }
@@ -512,7 +608,7 @@ public class JdookModule extends XposedModule {
                 public Object intercept(XposedInterface.Chain chain) throws Throwable {
                     try {
                         Object u = chain.getArg(0);
-                        if (u instanceof String) scanTextForWg((String) u);
+                        if (u instanceof String) scanTraffic((String) u);
                     } catch (Throwable ignored) {}
                     return chain.proceed();
                 }
@@ -529,10 +625,10 @@ public class JdookModule extends XposedModule {
                 public Object intercept(XposedInterface.Chain chain) throws Throwable {
                     try {
                         Object u = chain.getArg(0);
-                        if (u instanceof String) scanTextForWg((String) u);
+                        if (u instanceof String) scanTraffic((String) u);
                         Object d = chain.getArg(1);
                         if (d instanceof byte[]) {
-                            scanTextForWg(new String((byte[]) d, StandardCharsets.UTF_8));
+                            scanTraffic(new String((byte[]) d, StandardCharsets.UTF_8));
                         }
                     } catch (Throwable ignored) {}
                     return chain.proceed();
@@ -551,7 +647,7 @@ public class JdookModule extends XposedModule {
                 public Object intercept(XposedInterface.Chain chain) throws Throwable {
                     try {
                         Object s = chain.getArg(0);
-                        if (s instanceof String) scanTextForWg((String) s);
+                        if (s instanceof String) scanTraffic((String) s);
                     } catch (Throwable ignored) {}
                     return chain.proceed();
                 }
@@ -575,6 +671,11 @@ public class JdookModule extends XposedModule {
                         if (n instanceof String && v instanceof String && isWgKey((String) n)) {
                             onWgCandidate((String) v);
                         }
+                        if (n instanceof String && v instanceof String && "tttparams".equals(n)) {
+                            String decoded = android.net.Uri.decode((String) v);
+                            String sig = tttSignature(decoded);
+                            if (!sig.isEmpty()) onLocationCandidate(decoded, sig, false);
+                        }
                     } catch (Throwable ignored) {}
                     return chain.proceed();
                 }
@@ -597,6 +698,150 @@ public class JdookModule extends XposedModule {
                 }
             }
         } catch (Throwable ignored) {}
+    }
+
+    // ----------------------------------------------------------------- location capture
+    //
+    // The farm guard script (守护豆田) needs the account's area code plus the real lng/lat
+    // that the JD app keeps sending on its gateway requests inside tttparams (base64 JSON blob,
+    // in query strings / Referer headers). The cookie alone carries none of that, so sniff it
+    // from the JD app's own traffic and ship the raw blob to JDOOK next to the cookie.
+
+    private static String jsonText(String json, String key) {
+        try {
+            Matcher m = Pattern.compile("\"" + key + "\"\\s*:\\s*\"?([A-Za-z0-9_.\\-]+)\"?").matcher(json);
+            return m.find() ? m.group(1) : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static byte[] decodeBase64(String b64) {
+        try {
+            int pad = (4 - b64.length() % 4) % 4;
+            StringBuilder sb = new StringBuilder(b64);
+            for (int i = 0; i < pad; i++) sb.append('=');
+            return android.util.Base64.decode(sb.toString(), android.util.Base64.DEFAULT);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** Decode a percent-decoded tttparams blob and return "area|lng|lat", or "" if unusable. */
+    private static String tttSignature(String rawTtt) {
+        if (rawTtt == null || rawTtt.length() < 24) return "";
+        try {
+            int marker = rawTtt.indexOf("eyJ");
+            if (marker < 0) return "";
+            String b64 = rawTtt.substring(marker % 4);
+            int end = b64.length();
+            while (end > 0 && b64.charAt(end - 1) == '=') end--;
+            b64 = b64.substring(0, end);
+            byte[] data = decodeBase64(b64);
+            if (data == null) {
+                // Newer builds insert one noise char right before the last one.
+                if (b64.length() < 4) return "";
+                data = decodeBase64(b64.substring(0, b64.length() - 2) + b64.substring(b64.length() - 1));
+            }
+            if (data == null) return "";
+            String json = new String(data, StandardCharsets.UTF_8);
+            String area = null;
+            for (String key : new String[]{"gps_area", "un_area", "lbsArea", "area"}) {
+                String v = jsonText(json, key);
+                if (v != null && AREA_VALUE.matcher(v).matches()) { area = v; break; }
+            }
+            String lng = jsonText(json, "lng");
+            String lat = jsonText(json, "lat");
+            if (area == null || lng == null || lat == null) return "";
+            if (!COORD_VALUE.matcher(lng).matches() || !COORD_VALUE.matcher(lat).matches()) return "";
+            return area + "|" + lng + "|" + lat;
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /** Same area and within ~2km of the last delivered fix: ignore provider drift / jitter. */
+    private static boolean closeEnough(String a, String b) {
+        try {
+            String[] pa = a.split("\\|");
+            String[] pb = b.split("\\|");
+            if (pa.length < 3 || pb.length < 3) return false;
+            if (!pa[0].equals(pb[0])) return false;
+            double dlng = Double.parseDouble(pa[1]) - Double.parseDouble(pb[1]);
+            double dlat = Double.parseDouble(pa[2]) - Double.parseDouble(pb[2]);
+            return Math.abs(dlng) < 0.02 && Math.abs(dlat) < 0.02;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private void onLocationCandidate(String ttt, String sig, boolean strong) {
+        if (ttt == null || sig == null || sig.isEmpty()) return;
+        long now = System.currentTimeMillis();
+        if (sig.equals(lastTttSig)) {
+            if (strong) haveStrongLoc = true;
+            return;
+        }
+        if (!lastTttSig.isEmpty() && closeEnough(sig, lastTttSig)) {
+            if (strong) haveStrongLoc = true;
+            return;
+        }
+        // Sink-derived fixes can jump between cached cities; once a delivery happened (or a
+        // device-GPS fix is known) only follow real moves, at most once every 5 minutes.
+        if (!strong && !lastTttSig.isEmpty() && now - lastLocAcceptedAt < 300000L) return;
+        lastTtt = ttt;
+        lastTttSig = sig;
+        lastLocAcceptedAt = now;
+        if (strong) haveStrongLoc = true;
+        try {
+            log(4, null, TAG + "captured location " + sig + " (tttparams len=" + ttt.length() + ")");
+        } catch (Throwable ignored) {}
+        final Handler h = main;
+        if (h != null) {
+            h.post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        checkAndSync();
+                    } catch (Throwable ignored) {}
+                }
+            });
+        }
+    }
+
+    private void scanTextForLocation(String text) {
+        if (text == null || text.length() < 24) return;
+        try {
+            if (text.contains("tttparams")) {
+                Matcher m = TTT_PARAM.matcher(text);
+                while (m.find()) {
+                    String raw = m.group(1);
+                    String decoded = android.net.Uri.decode(raw);
+                    String sig = tttSignature(decoded);
+                    if (!sig.isEmpty()) {
+                        onLocationCandidate(decoded, sig, false);
+                        return;
+                    }
+                }
+                return;
+            }
+            // Gateway URLs from the native app also carry area / lng / lat as plain query fields.
+            if (!text.contains("area=") || !(text.contains("lng=") || text.contains("lat="))) return;
+            Matcher ma = Pattern.compile("[?&](?:gps_area|un_area|area)=([0-9_]{5,32})").matcher(text);
+            Matcher ml = Pattern.compile("[?&](?:lng|longitude|geoLng)=(-?\\d{1,3}\\.\\d+)").matcher(text);
+            Matcher mt = Pattern.compile("[?&](?:lat|latitude|geoLat)=(-?\\d{1,3}\\.\\d+)").matcher(text);
+            if (ma.find() && ml.find() && mt.find()) {
+                String area = ma.group(1);
+                if (AREA_VALUE.matcher(area).matches()) {
+                    onLocationCandidate("", area + "|" + ml.group(1) + "|" + mt.group(1), false);
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void scanTraffic(String text) {
+        scanTextForWg(text);
+        scanTextForLocation(text);
     }
 
     private void onWgCandidate(String value) {
@@ -638,6 +883,7 @@ public class JdookModule extends XposedModule {
             scheduleRetry(2000L);
             scheduleRetry(5000L);
             triggerWgFetch();
+            readLocation();
         } catch (Throwable t) {
             try {
                 log(5, null, TAG + "resume check failed: " + t);
@@ -736,7 +982,10 @@ public class JdookModule extends XposedModule {
         }
         if (key == null || pin == null) return;
         String wg = lastWg;
-        String sig = pin + "|" + key + (wg.isEmpty() ? "" : "|" + wg);
+        String ttt = lastTtt;
+        String loc = lastTttSig;
+        String sig = pin + "|" + key + (wg.isEmpty() ? "" : "|" + wg)
+                + (loc.isEmpty() ? "" : "|" + loc);
         if (sig.equals(lastSynced)) return;
         String cookie = "pt_key=" + key + "; pt_pin=" + pin + ";";
         Intent i = new Intent(ACTION);
@@ -745,6 +994,8 @@ public class JdookModule extends XposedModule {
         i.putExtra("pt_key", key);
         i.putExtra("pt_pin", pin);
         if (!wg.isEmpty()) i.putExtra("wg_token", wg);
+        if (!ttt.isEmpty()) i.putExtra("tttparams", ttt);
+        if (!loc.isEmpty()) i.putExtra("loc", loc);
         i.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
         boolean confirmed = false;
         // Preferred: a ContentProvider call reports success only when the app process really
@@ -754,6 +1005,8 @@ public class JdookModule extends XposedModule {
             android.os.Bundle args = new android.os.Bundle();
             args.putString("cookie", cookie);
             if (!wg.isEmpty()) args.putString("wg_token", wg);
+            if (!ttt.isEmpty()) args.putString("tttparams", ttt);
+            if (!loc.isEmpty()) args.putString("loc", loc);
             android.os.Bundle out = ctx.getContentResolver().call(
                     android.net.Uri.parse("content://com.jdook.local.capture"), "import", null, args);
             confirmed = out != null && out.getBoolean("ok", false);
@@ -775,7 +1028,8 @@ public class JdookModule extends XposedModule {
         if (confirmed) lastSynced = sig;
         try {
             log(4, null, TAG + "cookie for " + pin + (confirmed ? " delivered" : " sent, unconfirmed")
-                    + (wg.isEmpty() ? "" : " (with wg-sdk-token len=" + wg.length() + ")"));
+                    + (wg.isEmpty() ? "" : " (with wg-sdk-token len=" + wg.length() + ")")
+                    + (loc.isEmpty() ? "" : " (with location " + loc + ")"));
         } catch (Throwable ignored) {}
     }
 

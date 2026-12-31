@@ -1196,6 +1196,31 @@ def location_from_referer(referer: str) -> Dict[str, str]:
     return found
 
 
+def raw_tttparams(text: str) -> str:
+    """Extract the raw tttparams value (percent-decoded) from a URL, Referer header or body."""
+    matched = re.search(r"tttparams=([^&#\s\"']+)", unquote(text or ""))
+    if not matched:
+        return ""
+    return unquote(matched.group(1))
+
+
+def location_from_values(tttparams: str = "", area: str = "", longitude: str = "", latitude: str = "") -> Dict[str, str]:
+    """Build the location fields from a raw tttparams string and/or explicit area/lng/lat values."""
+    found: Dict[str, str] = {}
+    ttt = (tttparams or "").strip()
+    if ttt:
+        found = location_from_referer("?tttparams=" + quote(ttt, safe=""))
+    area = (area or "").strip()
+    if "area" not in found and area and _AREA_RE.fullmatch(area):
+        found["area"] = area
+    longitude = (longitude or "").strip()
+    latitude = (latitude or "").strip()
+    if "longitude" not in found and _COORD_RE.fullmatch(longitude) and _COORD_RE.fullmatch(latitude):
+        found["longitude"] = longitude
+        found["latitude"] = latitude
+    return found
+
+
 def _has_tttparams(text: str) -> bool:
     if "tttparams" in (text or ""):
         return True

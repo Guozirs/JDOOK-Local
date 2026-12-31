@@ -295,6 +295,108 @@ def _device_wg() -> str:
     return ""
 
 
+def _device_loc_path() -> str:
+    return os.path.join(_FILES_DIR, "device_loc.json") if _FILES_DIR else ""
+
+
+def _loc_ok(area: Any, longitude: Any, latitude: Any) -> bool:
+    return bool(str(area or "").strip() and str(longitude or "").strip() and str(latitude or "").strip())
+
+
+def _remember_location(area: str, longitude: str, latitude: str, tttparams: str = "") -> None:
+    """Location (area + lng/lat) is device-level as well: keep the newest valid one for every account."""
+    area = str(area or "").strip()
+    longitude = str(longitude or "").strip()
+    latitude = str(latitude or "").strip()
+    if not _loc_ok(area, longitude, latitude):
+        return
+    path = _device_loc_path()
+    if not path:
+        return
+    data = {"area": area, "longitude": longitude, "latitude": latitude, "tttparams": str(tttparams or "").strip()}
+    try:
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    prev = json.load(fh)
+            except (OSError, ValueError):
+                prev = {}
+            if isinstance(prev, dict) and all(str(prev.get(k) or "") == data[k] for k in ("area", "longitude", "latitude")):
+                return
+        tmp = "%s.%d.tmp" % (path, os.getpid())
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _device_location() -> Dict[str, str]:
+    path = _device_loc_path()
+    if path:
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            if isinstance(data, dict) and _loc_ok(data.get("area"), data.get("longitude"), data.get("latitude")):
+                return {k: str(data.get(k) or "") for k in ("area", "longitude", "latitude", "tttparams")}
+        except (OSError, ValueError):
+            pass
+    ac_dir = os.path.join(_SCRIPT_DIR, "cache", "accounts") if _SCRIPT_DIR else ""
+    if not ac_dir:
+        return {}
+    try:
+        for name in os.listdir(ac_dir):
+            if not name.endswith(".json"):
+                continue
+            try:
+                with open(os.path.join(ac_dir, name), "r", encoding="utf-8") as fh:
+                    data = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict) and _loc_ok(data.get("area"), data.get("longitude"), data.get("latitude")):
+                return {k: str(data.get(k) or "") for k in ("area", "longitude", "latitude", "tttparams")}
+    except OSError:
+        pass
+    return {}
+
+
+def _resolve_location(extras: Dict[str, Any], cookie_text: str, prof: Any) -> Dict[str, str]:
+    ac = _ac()
+    ttt = str(extras.get("tttparams") or "").strip()
+    loc = ac.location_from_values(
+        ttt,
+        str(extras.get("area") or ""),
+        str(extras.get("longitude") or ""),
+        str(extras.get("latitude") or ""),
+    )
+    if not loc:
+        parts = str(extras.get("loc") or "").strip().split("|")
+        if len(parts) == 3:
+            loc = ac.location_from_values("", parts[0], parts[1], parts[2])
+    if not loc and not ttt:
+        ttt = str(getattr(prof, "tttparams", "") or "")
+        if ttt:
+            loc = ac.location_from_values(ttt)
+    if not loc and "tttparams" in (cookie_text or ""):
+        found = ac.raw_tttparams(cookie_text)
+        if found:
+            loc = ac.location_from_values(found)
+            if not ttt:
+                ttt = found
+    if not loc:
+        shared = _device_location()
+        if shared:
+            loc = {k: shared[k] for k in ("area", "longitude", "latitude") if shared.get(k)}
+            if not ttt:
+                ttt = shared.get("tttparams", "")
+    if not loc:
+        return {}
+    out = dict(loc)
+    if ttt:
+        out["tttparams"] = ttt
+    return out
+
+
 def _device_eid_path() -> str:
     return os.path.join(_FILES_DIR, "device_eid.txt") if _FILES_DIR else ""
 
@@ -438,6 +540,19 @@ def add_account(cookie_text: str, extras_json: str = "") -> str:
             prof.pt_key = pt_key
             prof.pt_pin = pin
         _ensure_profile_fields(prof)
+        loc = _resolve_location(extras, cookie_text, prof)
+        loc_set = False
+        if loc:
+            for key in ("area", "longitude", "latitude"):
+                value = str(loc.get(key) or "")
+                if value and str(getattr(prof, key, "") or "") != value:
+                    setattr(prof, key, value)
+                    loc_set = True
+            ttt_raw = str(loc.get("tttparams") or "")
+            if ttt_raw and str(getattr(prof, "tttparams", "") or "") != ttt_raw:
+                prof.tttparams = ttt_raw
+        if _loc_ok(prof.area, prof.longitude, prof.latitude):
+            _remember_location(prof.area, prof.longitude, prof.latitude, prof.tttparams)
         wg_before = str(prof.wg_token or "")
         if wg_new and wg_before != wg_new:
             prof.wg_token = wg_new
@@ -472,11 +587,14 @@ def add_account(cookie_text: str, extras_json: str = "") -> str:
             message += "（已同步 wg-sdk-token）"
         elif ok_eid and not _wg_ok(prof.wg_token):
             message += "（未拿到 wg-sdk-token，部分玩法会跳过，可点刷新资料重试）"
+        if loc_set:
+            message += "（已同步定位参数）"
         results.append({
             "pin": pin,
             "ok": ok_eid,
             "added": is_new,
             "has_wg": bool(str(prof.wg_token or "").strip()),
+            "has_loc": bool(_loc_ok(prof.area, prof.longitude, prof.latitude)),
             "message": message,
         })
     return json.dumps({"ok": all_ok, "results": results}, ensure_ascii=False)
@@ -553,6 +671,7 @@ def list_accounts() -> str:
             missing = prof.missing()
             info["missing"] = missing
             info["has_wg"] = bool(str(prof.wg_token or "").strip())
+            info["has_loc"] = bool(_loc_ok(prof.area, prof.longitude, prof.latitude))
             info["ua_short"] = str(prof.user_agent or "")[:48]
             if missing:
                 info["message"] = "缺少 " + "、".join(missing)

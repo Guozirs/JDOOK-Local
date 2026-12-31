@@ -22,7 +22,7 @@ import java.nio.charset.StandardCharsets;
 /** Shared startup for the embedded Python engine, used by the UI and by external imports. */
 final class Backend {
     private static final String TAG = "JdookLocal";
-    static final String SCRIPTS_VERSION = "1.0.6";
+    static final String SCRIPTS_VERSION = "1.0.7";
 
     private Backend() {}
 

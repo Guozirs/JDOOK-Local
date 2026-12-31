@@ -24,8 +24,10 @@ public class CaptureProvider extends ContentProvider {
         if ("import".equals(method) && extras != null) {
             String cookie = extras.getString("cookie");
             String wg = extras.getString("wg_token");
+            String ttt = extras.getString("tttparams");
+            String loc = extras.getString("loc");
             if (cookie != null && cookie.contains("pt_key=") && cookie.contains("pt_pin=")) {
-                CookieReceiver.importAsync(getContext(), cookie, wg, null);
+                CookieReceiver.importAsync(getContext(), cookie, wg, ttt, loc, null);
             }
         }
         Bundle out = new Bundle();

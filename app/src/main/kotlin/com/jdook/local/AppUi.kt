@@ -564,6 +564,11 @@ private fun AccountsPage(state: AppState, host: AppHost) {
                                     fontSize = 12.sp,
                                     color = if (a.hasWg) cs.onSurfaceVariantSummary else cs.error,
                                 )
+                                Text(
+                                    text = if (a.hasLoc) "定位参数：已有（守护豆田可用）" else "定位参数：无（守护豆田需要，打开京东 App 自动同步）",
+                                    fontSize = 12.sp,
+                                    color = if (a.hasLoc) cs.onSurfaceVariantSummary else cs.error,
+                                )
                             }
                         }
                         Row(
@@ -584,7 +589,8 @@ private fun AccountsPage(state: AppState, host: AppHost) {
         Text(
             text = "登录只用于读取你的 pt_key / pt_pin，Cookie 只保存在本机。\n"
                 + "设备信息与 x-api-eid-token 由内置 WebView 在本机生成，不上传任何服务器。\n"
-                + "wg-sdk-token 由京东 App 的指纹 SDK 按设备生成（不区分账号）：LSPosed 模块从京东 App 同步一次后，本机会记住这份设备令牌，新增账号或刷新资料时会自动复用；完全没同步过时，需要它的玩法（weGame、天天刮京豆、金融、捕鱼等）运行时会自动跳过，打开一次京东 App 即可同步。",
+                + "wg-sdk-token 由京东 App 的指纹 SDK 按设备生成（不区分账号）：LSPosed 模块从京东 App 同步一次后，本机会记住这份设备令牌，新增账号或刷新资料时会自动复用；完全没同步过时，需要它的玩法（weGame、天天刮京豆、金融、捕鱼等）运行时会自动跳过，打开一次京东 App 即可同步。\n"
+                + "定位参数（area、经度、纬度）用于「守护豆田」：LSPosed 模块会从京东 App 的定位信息（请求参数 / 系统定位）里取出并随 Cookie 一起同步；京东 App 需要授予定位权限才能拿到经纬度。",
             fontSize = 12.sp,
             lineHeight = 18.sp,
             color = cs.onSurfaceVariantSummary,
