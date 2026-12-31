@@ -629,15 +629,36 @@ public class JdookModule extends XposedModule {
             appContext = ctx;
             installCookieHookOnce();
             long now = System.currentTimeMillis();
-            if (now - lastCheckAt < 1500L) return;
-            lastCheckAt = now;
-            checkAndSync();
+            if (now - lastCheckAt >= 1500L) {
+                lastCheckAt = now;
+                checkAndSync();
+            }
+            // On a cold start the WebView cookie store may still be empty on the first resume,
+            // and the next activity resume falls inside the throttle window, so retry later.
+            scheduleRetry(2000L);
+            scheduleRetry(5000L);
             triggerWgFetch();
         } catch (Throwable t) {
             try {
                 log(5, null, TAG + "resume check failed: " + t);
             } catch (Throwable ignored) {}
         }
+    }
+
+    private final Runnable retryCheck = new Runnable() {
+        @Override
+        public void run() {
+            try {
+                checkAndSync();
+            } catch (Throwable ignored) {}
+        }
+    };
+
+    private void scheduleRetry(long delayMs) {
+        if (!lastSynced.isEmpty()) return;
+        Handler h = main;
+        if (h == null) return;
+        h.postDelayed(retryCheck, delayMs);
     }
 
     /** Best effort: catch the moment the host writes pt_key into its WebView cookie jar. */
@@ -725,16 +746,37 @@ public class JdookModule extends XposedModule {
         i.putExtra("pt_pin", pin);
         if (!wg.isEmpty()) i.putExtra("wg_token", wg);
         i.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
+        boolean confirmed = false;
+        // Preferred: a ContentProvider call reports success only when the app process really
+        // handled the import. If the ROM blocks the wake-up the call throws, lastSynced stays
+        // empty and the next JD app resume retries.
         try {
-            ctx.sendBroadcast(i);
-            lastSynced = sig;
-            log(4, null, TAG + "synced cookie for " + pin
-                    + (wg.isEmpty() ? "" : " (with wg-sdk-token len=" + wg.length() + ")"));
+            android.os.Bundle args = new android.os.Bundle();
+            args.putString("cookie", cookie);
+            if (!wg.isEmpty()) args.putString("wg_token", wg);
+            android.os.Bundle out = ctx.getContentResolver().call(
+                    android.net.Uri.parse("content://com.jdook.local.capture"), "import", null, args);
+            confirmed = out != null && out.getBoolean("ok", false);
         } catch (Throwable t) {
             try {
-                log(6, null, TAG + "send broadcast failed", t);
+                log(5, null, TAG + "provider notify failed: " + t);
             } catch (Throwable ignored) {}
         }
+        // Fallback broadcast, also covers app builds without the provider.
+        if (!confirmed) {
+            try {
+                ctx.sendBroadcast(i);
+            } catch (Throwable t) {
+                try {
+                    log(6, null, TAG + "send broadcast failed", t);
+                } catch (Throwable ignored) {}
+            }
+        }
+        if (confirmed) lastSynced = sig;
+        try {
+            log(4, null, TAG + "cookie for " + pin + (confirmed ? " delivered" : " sent, unconfirmed")
+                    + (wg.isEmpty() ? "" : " (with wg-sdk-token len=" + wg.length() + ")"));
+        } catch (Throwable ignored) {}
     }
 
     private static String find(Pattern p, String text) {

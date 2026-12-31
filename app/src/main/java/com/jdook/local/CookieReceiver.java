@@ -43,12 +43,22 @@ public class CookieReceiver extends android.content.BroadcastReceiver {
             if (k != null && p != null) cookie = "pt_key=" + k + "; pt_pin=" + p + ";";
         }
         if (cookie == null || !cookie.contains("pt_key=") || !cookie.contains("pt_pin=")) return;
-        final String payload = cookie;
-        String wg = intent.getStringExtra("wg_token");
-        if (wg != null) {
-            wg = wg.trim();
-            if (!wg.startsWith("jdd01") || wg.length() < 100 || wg.length() > 600) wg = null;
+        final PendingResult pending = goAsync();
+        importAsync(context, cookie, intent.getStringExtra("wg_token"), () -> {
+            try {
+                pending.finish();
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    /** Imports one captured cookie (with optional wg-sdk-token) off the main thread. */
+    static void importAsync(Context context, String cookie, String wgRaw, Runnable onDone) {
+        if (context == null || cookie == null) {
+            if (onDone != null) onDone.run();
+            return;
         }
+        String wg = wgRaw == null ? null : wgRaw.trim();
+        if (wg != null && (!wg.startsWith("jdd01") || wg.length() < 100 || wg.length() > 600)) wg = null;
         final boolean hasWg = wg != null;
         JSONObject extras = new JSONObject();
         try {
@@ -56,13 +66,12 @@ public class CookieReceiver extends android.content.BroadcastReceiver {
         } catch (Throwable ignored) {}
         final String extrasJson = extras.toString();
         final Context appCtx = context.getApplicationContext();
-        final PendingResult pending = goAsync();
         final Handler main = new Handler(Looper.getMainLooper());
         new Thread(() -> {
             try {
                 Backend.ensure(appCtx);
                 String res = Python.getInstance().getModule("runner")
-                        .callAttr("add_account", payload, extrasJson).toString();
+                        .callAttr("add_account", cookie, extrasJson).toString();
                 Log.i(TAG, "CookieReceiver imported: " + res);
                 JSONObject obj = new JSONObject(res);
                 JSONArray results = obj.optJSONArray("results");
@@ -84,9 +93,7 @@ public class CookieReceiver extends android.content.BroadcastReceiver {
             } catch (Throwable t) {
                 Log.w(TAG, "CookieReceiver import failed", t);
             } finally {
-                try {
-                    pending.finish();
-                } catch (Throwable ignored) {}
+                if (onDone != null) onDone.run();
             }
         }, "jdook-import").start();
     }

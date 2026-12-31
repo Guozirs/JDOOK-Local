@@ -46,7 +46,7 @@ interface AppHost {
     fun onClearLog()
     fun onStartRun()
     fun onOneClick()
-    fun onStop()
+    fun onStopRun()
     fun onCheckUpdate()
     fun onWebLogin()
     fun onPasteCookie(text: String)

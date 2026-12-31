@@ -330,7 +330,7 @@ private fun TasksPage(state: AppState, host: AppHost) {
                 Text(text = "开始执行", fontSize = 14.sp)
             }
             Button(
-                onClick = { host.onStop() },
+                onClick = { host.onStopRun() },
                 modifier = Modifier.weight(1f),
                 enabled = state.running && !state.stopping,
             ) {
@@ -510,7 +510,7 @@ private fun AccountsPage(state: AppState, host: AppHost) {
         }
         Text(
             text = if (state.moduleActive) {
-                "LSPosed 模块：已激活（在京东 App 里打开一下即可自动同步登录态与 wg-sdk-token）"
+                "LSPosed 模块：已激活（在京东 App 里打开一下即可自动同步登录态与 wg-sdk-token）；若打开过京东仍没同步，请在系统设置里允许本应用「自启动 / 关联启动」，或先打开本应用再切到京东"
             } else {
                 "LSPosed 模块：未激活（可用下方网页登录或粘贴 Cookie；激活后自动同步）"
             },

@@ -712,8 +712,13 @@ public class MainActivity extends ComponentActivity implements AppHost {
     }
 
     @Override
-    public void onStop() {
+    public void onStopRun() {
         requestStop();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
     }
 
     @Override

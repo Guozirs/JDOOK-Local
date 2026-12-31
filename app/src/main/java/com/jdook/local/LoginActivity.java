@@ -145,7 +145,8 @@ public class LoginActivity extends Activity {
         Map<String, String> cookies = new LinkedHashMap<>();
         String[] urls = {
                 "https://home.m.jd.com/", "https://www.jd.com/", "https://m.jd.com/",
-                "https://plogin.m.jd.com/", "https://passport.jd.com/"
+                "https://plogin.m.jd.com/", "https://passport.jd.com/",
+                "https://passport.m.jd.com/", "https://api.m.jd.com/"
         };
         CookieManager cm = CookieManager.getInstance();
         for (String url : urls) {
@@ -169,43 +170,59 @@ public class LoginActivity extends Activity {
         return "";
     }
 
+    private int extractAttempts = 0;
+
     private void tryExtract() {
         if (finished) return;
+        extractAttempts = 0;
         status.setText("正在检查登录状态…");
+        attemptExtract();
+    }
+
+    private void attemptExtract() {
+        if (finished) return;
+        Map<String, String> cookies;
         try {
-            Map<String, String> cookies = collectCookies();
-            String ptKey = cookies.get("pt_key");
-            String ptPin = cookies.get("pt_pin");
-            String wg = pickWg(cookies);
-            if (!TextUtils.isEmpty(ptKey) && !TextUtils.isEmpty(ptPin)) {
-                deliver(ptKey, ptPin, wg);
-                return;
-            }
-            // 有些流程只在 document.cookie 里拿得到，再向页面本身取一次
-            webView.evaluateJavascript("(function(){try{return document.cookie||'';}catch(e){return '';}})()", value -> {
-                if (finished) return;
-                String extra = value == null ? "" : value;
-                if (extra.startsWith("\"") && extra.endsWith("\"") && extra.length() >= 2) {
-                    extra = extra.substring(1, extra.length() - 1).replace("\\\"", "\"");
-                }
-                Map<String, String> more = parseCookies(extra);
-                String key = cookies.get("pt_key");
-                String pin = cookies.get("pt_pin");
-                if (TextUtils.isEmpty(key)) key = more.get("pt_key");
-                if (TextUtils.isEmpty(pin)) pin = more.get("pt_pin");
-                String wg2 = pickWg(cookies);
-                if (TextUtils.isEmpty(wg2)) wg2 = pickWg(more);
-                if (!TextUtils.isEmpty(key) && !TextUtils.isEmpty(pin)) {
-                    deliver(key, pin, wg2);
-                } else {
-                    status.setText("还没检测到登录成功，请先完成登录，再点「我已登录，读取 Cookie」。");
-                    toast("还没检测到登录成功，请先完成登录再试");
-                }
-            });
+            cookies = collectCookies();
         } catch (Throwable t) {
-            Log.e(TAG, "extract failed", t);
+            Log.e(TAG, "collect cookies failed", t);
             toast("读取 Cookie 失败: " + t);
+            return;
         }
+        String ptKey = cookies.get("pt_key");
+        String ptPin = cookies.get("pt_pin");
+        String wg = pickWg(cookies);
+        if (!TextUtils.isEmpty(ptKey) && !TextUtils.isEmpty(ptPin)) {
+            deliver(ptKey, ptPin, wg);
+            return;
+        }
+        // The login redirect can still be writing cookies; poll briefly before giving up.
+        if (extractAttempts < 6) {
+            extractAttempts++;
+            status.setText("正在读取 Cookie，等待登录态写入…");
+            ui.postDelayed(this::attemptExtract, 500);
+            return;
+        }
+        // Some flows expose cookies only via document.cookie; ask the page once more.
+        webView.evaluateJavascript("(function(){try{return document.cookie||'';}catch(e){return '';}})()", value -> {
+            if (finished) return;
+            String extra = value == null ? "" : value;
+            if (extra.startsWith("\"") && extra.endsWith("\"") && extra.length() >= 2) {
+                extra = extra.substring(1, extra.length() - 1).replace("\\\"", "\"");
+            }
+            Map<String, String> more = parseCookies(extra);
+            Map<String, String> all = new LinkedHashMap<>(cookies);
+            all.putAll(more);
+            String key = all.get("pt_key");
+            String pin = all.get("pt_pin");
+            String wg2 = pickWg(all);
+            if (!TextUtils.isEmpty(key) && !TextUtils.isEmpty(pin)) {
+                deliver(key, pin, wg2);
+            } else {
+                status.setText("还没检测到登录成功，请先完成登录，再点「我已登录，读取 Cookie」。");
+                toast("还没检测到登录成功，请先完成登录再试");
+            }
+        });
     }
 
     private Map<String, String> parseCookies(String raw) {
